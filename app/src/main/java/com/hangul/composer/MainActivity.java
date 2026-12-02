@@ -89,6 +89,11 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         handler.post(ticker);
     }
 
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        if (ttsBank != null) ttsBank.shutdown();
+    }
+
     @Override protected void onPause() {
         super.onPause();
         handler.removeCallbacks(ticker);
@@ -164,8 +169,9 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         // ---- 작곡 도우미 ----
         LinearLayout actions = new LinearLayout(this);
         actions.setPadding(px(6), 0, px(6), 0);
-        actions.addView(button("🎲 자동작곡", ACCENT, v -> autoCompose()), lp(0, WC, 1, 3));
-        actions.addView(button("🎤 오디오로 작곡", 0xFFE0662F, v -> pickAudio()), lp(0, WC, 1, 3));
+        actions.addView(button("🎲 자동", ACCENT, v -> autoCompose()), lp(0, WC, 1, 3));
+        actions.addView(button("🎤 오디오→작곡", 0xFFE0662F, v -> pickAudio()), lp(0, WC, 1, 3));
+        actions.addView(button("🎙 노래(가사)", 0xFFD94A8C, v -> lyricsDialog()), lp(0, WC, 1, 3));
         root.addView(actions);
 
         // ---- 템포 / 마디 ----
@@ -313,8 +319,13 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
     }
 
     private void togglePlay() {
-        if (engine.isPlaying()) engine.stop(); else engine.play();
-        updatePlayButton();
+        if (engine.isPlaying()) { engine.stop(); updatePlayButton(); }
+        else startPlayback();
+    }
+
+    /** 노래(보컬)가 켜져 있으면 먼저 준비한 뒤 재생 */
+    private void startPlayback() {
+        ensureVocal(() -> { engine.play(); updatePlayButton(); });
     }
 
     private void updatePlayButton() {
@@ -362,7 +373,8 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         PopupMenu pm = new PopupMenu(this, anchor);
         String[] items = {"새 곡", "저장하기", "불러오기", "곡 이름 바꾸기", "자동작곡 (단조)",
                 "WAV로 내보내기", "MIDI로 내보내기", "모든 트랙 지우기", "사용법", "🎤 오디오로 작곡하기",
-                engine.isReferenceOn() ? "🔈 원본 오디오 같이 듣기: 끄기" : "🔈 원본 오디오 같이 듣기: 켜기"};
+                engine.isReferenceOn() ? "🔈 원본 오디오 같이 듣기: 끄기" : "🔈 원본 오디오 같이 듣기: 켜기",
+                "🎙 노래(가사) 설정"};
         for (int i = 0; i < items.length; i++) pm.getMenu().add(0, i, i, items[i]);
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
@@ -379,6 +391,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                 }); break;
                 case 8: showHelp(); break;
                 case 9: pickAudio(); break;
+                case 11: lyricsDialog(); break;
                 case 10:
                     if (!engine.hasReference()) { toast("먼저 🎤 오디오로 작곡을 해 주세요."); break; }
                     engine.setReferenceOn(!engine.isReferenceOn());
@@ -423,7 +436,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         String info = AutoComposer.compose(song, new Random(), minor);
         refreshAll();
         Toast.makeText(this, "🎶 " + info, Toast.LENGTH_LONG).show();
-        if (!engine.isPlaying()) { engine.play(); updatePlayButton(); }
+        if (!engine.isPlaying()) startPlayback();
     }
 
     private void bpmDialog() {
@@ -459,6 +472,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                         + "• 손가락으로 끌어서 이동, 두 손가락으로 확대/축소합니다.\n"
                         + "• 🎲 자동작곡: 코드 진행에 맞춰 곡을 자동으로 만들어 줍니다.\n"
                         + "• 🎤 오디오로 작곡: 노래·허밍·악기 연주 파일을 고르면 그 음을 찾아 멜로디로 옮기고, 반주도 붙여 줍니다. 원본과 같이 들으며 비교할 수 있어요.\n"
+                        + "• 🎙 노래(가사): 가사를 쓰면 휴대폰의 한국어 TTS 목소리가 멜로디에 맞춰 노래해요. 한 글자 = 음표 하나, '-'는 앞 글자 늘이기.\n"
                         + "• ☰ 메뉴에서 저장/불러오기, WAV·MIDI 내보내기를 할 수 있어요.\n"
                         + "• 한 칸 = 16분음표, 굵은 세로줄 = 마디 구분입니다.\n\n"
                         + "광고·결제 없이 완전 무료이며, 인터넷 없이 동작합니다.")
@@ -559,11 +573,17 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
     // ================= 내보내기 =================
 
     private void exportWav() {
+        ensureVocal(this::exportWavNow);
+    }
+
+    private void exportWavNow() {
         toast("WAV 파일을 만드는 중...");
         final Song snapshot;
         try { snapshot = Song.fromJson(song.toJson()); } catch (Exception e) { return; }
+        final float[] voc = song.vocalOn ? vocalBuf : null;
+        final float vg = song.vocalVolume;
         new Thread(() -> {
-            byte[] data = FileExport.wav(Synth.renderSong(snapshot, 2));
+            byte[] data = FileExport.wav(Synth.renderSong(snapshot, 2, voc, vg));
             handler.post(() -> saveToMusic(safeName(snapshot.name) + ".wav", "audio/wav", data));
         }).start();
     }
@@ -748,10 +768,219 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                     if (chords != null) t += "\n코드: " + chords;
                     if (refBox.isChecked()) t += "\n원본과 같이 재생 중 · ☰ 메뉴에서 끌 수 있어요";
                     Toast.makeText(this, "🎶 " + t, Toast.LENGTH_LONG).show();
-                    engine.play();
-                    updatePlayButton();
+                    startPlayback();
                 })
                 .setNegativeButton("취소", null).show();
+    }
+
+    // ================= 노래 (가사 → TTS → 멜로디에 맞춘 노래) =================
+
+    private TtsBank ttsBank;
+    private float[] vocalBuf;
+    private String vocalSig;
+    private static final String[] OCTAVE_NAMES = {"한 옥타브 낮게", "멜로디 그대로", "한 옥타브 높게"};
+
+    private TtsBank tts() {
+        if (ttsBank == null) ttsBank = new TtsBank(this);
+        return ttsBank;
+    }
+
+    private String vocalSignature() {
+        StringBuilder b = new StringBuilder();
+        for (int[] n : VocalSynth.vocalNotes(song)) b.append(n[0]).append(',').append(n[1]).append(',').append(n[2]).append(';');
+        b.append(song.lyrics).append('|').append(song.bpm).append('|').append(song.vocalOctave).append('|').append(song.vocalVoice);
+        return b.toString();
+    }
+
+    /** 노래가 켜져 있으면 보컬을 (필요할 때만) 새로 만든 뒤 then 실행 */
+    private void ensureVocal(Runnable then) {
+        if (!song.vocalOn || song.lyrics == null || song.lyrics.trim().isEmpty()
+                || VocalSynth.vocalNotes(song).isEmpty()) {
+            engine.setVocal(null, 0);
+            then.run();
+            return;
+        }
+        final String sig = vocalSignature();
+        if (vocalBuf != null && sig.equals(vocalSig)) {
+            engine.setVocal(vocalBuf, song.vocalVolume);
+            then.run();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(px(24), px(16), px(24), px(8));
+        final TextView msg = new TextView(this);
+        msg.setTextColor(Color.WHITE);
+        msg.setText("목소리를 준비하는 중...");
+        box.addView(msg);
+        final android.widget.ProgressBar bar =
+                new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(24)));
+        final AlertDialog dlg = new AlertDialog.Builder(this).setTitle("🎙 노래 만드는 중").setView(box)
+                .setCancelable(false).show();
+        final Song snap;
+        try { snap = Song.fromJson(song.toJson()); } catch (Exception e) { dlg.dismiss(); then.run(); return; }
+        final TtsBank bank = tts();
+        bank.setVoice(snap.vocalVoice);
+        new Thread(() -> {
+            try {
+                String err = bank.prepare();
+                if (err != null) {
+                    handler.post(() -> { dlg.dismiss(); ttsProblem(err); });
+                    return;
+                }
+                java.util.List<String> syl = VocalSynth.splitLyrics(snap.lyrics);
+                java.util.Set<String> uniq = new java.util.LinkedHashSet<>(syl);
+                uniq.add("라");
+                java.util.Map<String, VocalSynth.Unit> units = bank.get(uniq, (d, t) -> handler.post(() -> {
+                    msg.setText("가사 소리 만드는 중... (" + d + "/" + t + ")");
+                    bar.setProgress(t == 0 ? 80 : d * 80 / t);
+                }));
+                if (units.isEmpty()) {
+                    handler.post(() -> { dlg.dismiss(); ttsProblem("TTS가 소리를 만들지 못했어요."); });
+                    return;
+                }
+                handler.post(() -> { msg.setText("멜로디에 맞추는 중..."); bar.setProgress(85); });
+                float[] v = VocalSynth.render(snap, syl, units, snap.vocalOctave, "라");
+                float pk = 1e-6f;
+                for (float x : v) pk = Math.max(pk, Math.abs(x));
+                float g = 0.55f / pk;
+                for (int i = 0; i < v.length; i++) v[i] *= g;
+                handler.post(() -> {
+                    dlg.dismiss();
+                    vocalBuf = v;
+                    vocalSig = sig;
+                    engine.setVocal(v, song.vocalVolume);
+                    then.run();
+                });
+            } catch (Throwable e) {
+                handler.post(() -> { dlg.dismiss(); ttsProblem("노래를 만들지 못했어요: " + e.getMessage()); });
+            }
+        }).start();
+    }
+
+    private void ttsProblem(String msg) {
+        new AlertDialog.Builder(this).setTitle("노래 목소리 문제")
+                .setMessage(msg + "\n\n휴대폰 설정 → 일반/접근성 → 텍스트 음성 변환(TTS)에서 "
+                        + "Google 음성 인식 및 합성(또는 삼성 TTS)을 선택하고 한국어 음성 데이터를 설치해 주세요.")
+                .setPositiveButton("음성 데이터 설치", (d, w) -> {
+                    try {
+                        startActivity(new Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
+                    } catch (Exception e) {
+                        try { startActivity(new Intent("com.android.settings.TTS_SETTINGS")); }
+                        catch (Exception e2) { toast("설정을 열 수 없어요."); }
+                    }
+                })
+                .setNegativeButton("닫기", null).show();
+    }
+
+    private void lyricsDialog() {
+        final int noteCount = VocalSynth.vocalNotes(song).size();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(px(20), px(8), px(20), 0);
+        final TextView info = new TextView(this);
+        info.setTextColor(0xFFFFD27A);
+        box.addView(info);
+        final EditText edit = new EditText(this);
+        edit.setMinLines(3);
+        edit.setMaxLines(8);
+        edit.setGravity(Gravity.TOP);
+        edit.setHint("예) 반짝 반짝 작은 별 아름답게 비치네");
+        edit.setText(song.lyrics);
+        box.addView(edit);
+        final Runnable updateInfo = () -> {
+            int n = VocalSynth.splitLyrics(edit.getText().toString()).size();
+            String t = "멜로디 음표 " + noteCount + "개 · 가사 " + n + "음절";
+            if (noteCount == 0) t = "멜로디 트랙에 음표가 없어요. 먼저 음표를 찍거나 🎲/🎤로 곡을 만들어 주세요.";
+            else if (n < noteCount) t += "\n(남는 " + (noteCount - n) + "음은 '라'로 불러요)";
+            else if (n > noteCount) t += "\n(넘치는 " + (n - noteCount) + "음절은 부르지 않아요)";
+            info.setText(t);
+        };
+        updateInfo.run();
+        edit.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
+            @Override public void onTextChanged(CharSequence c, int a, int b, int d) { }
+            @Override public void afterTextChanged(android.text.Editable e) { updateInfo.run(); }
+        });
+        TextView help = label("한 글자 = 음표 하나 · '-' 는 앞 글자 늘이기 · 피아노 롤의 음표 위에 가사가 표시돼요");
+        help.setPadding(0, px(2), 0, px(8));
+        box.addView(help);
+
+        LinearLayout r1 = new LinearLayout(this);
+        r1.setGravity(Gravity.CENTER_VERTICAL);
+        r1.addView(label("목소리"));
+        final Spinner voiceSp = new Spinner(this);
+        final java.util.List<String> voiceNames = new java.util.ArrayList<>();
+        final ArrayAdapter<String> va = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new java.util.ArrayList<>(java.util.Collections.singletonList("기본 목소리")));
+        va.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        voiceSp.setAdapter(va);
+        r1.addView(voiceSp);
+        box.addView(r1);
+        final TtsBank bank = tts();
+        new Thread(() -> {
+            try {
+                if (bank.prepare() != null) return;
+                java.util.List<String> vs = bank.koreanVoices();
+                handler.post(() -> {
+                    voiceNames.clear();
+                    voiceNames.addAll(vs);
+                    va.clear();
+                    va.add("기본 목소리");
+                    int sel = 0;
+                    for (int i = 0; i < vs.size(); i++) {
+                        va.add("목소리 " + (i + 1) + " (" + vs.get(i).replace("ko-kr-x-", "").replace("-local", "").replace("-network", " 온라인") + ")");
+                        if (vs.get(i).equals(song.vocalVoice)) sel = i + 1;
+                    }
+                    va.notifyDataSetChanged();
+                    voiceSp.setSelection(sel);
+                });
+            } catch (Exception ignored) { }
+        }).start();
+
+        LinearLayout r2 = new LinearLayout(this);
+        r2.setGravity(Gravity.CENTER_VERTICAL);
+        r2.addView(label("높이"));
+        final Spinner octSp = new Spinner(this);
+        octSp.setAdapter(adapter(OCTAVE_NAMES));
+        octSp.setSelection(Math.max(0, Math.min(2, song.vocalOctave + 1)));
+        r2.addView(octSp);
+        box.addView(r2);
+
+        LinearLayout r3 = new LinearLayout(this);
+        r3.setGravity(Gravity.CENTER_VERTICAL);
+        r3.addView(label("노래 볼륨"));
+        final SeekBar vol = new SeekBar(this);
+        vol.setMax(100);
+        vol.setProgress(Math.round(song.vocalVolume * 100 / 1.5f));
+        r3.addView(vol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        box.addView(r3);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(box);
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("🎙 가사로 노래하기").setView(sv)
+                .setPositiveButton("노래 부르기", (d, w) -> {
+                    song.lyrics = edit.getText().toString();
+                    song.vocalOctave = octSp.getSelectedItemPosition() - 1;
+                    int vi = voiceSp.getSelectedItemPosition();
+                    song.vocalVoice = vi > 0 && vi - 1 < voiceNames.size() ? voiceNames.get(vi - 1) : null;
+                    song.vocalVolume = vol.getProgress() / 100f * 1.5f;
+                    song.vocalOn = !song.lyrics.trim().isEmpty();
+                    roll.invalidate();
+                    if (noteCount == 0) { toast("멜로디 음표가 없어요."); return; }
+                    engine.stop();
+                    updatePlayButton();
+                    startPlayback();
+                })
+                .setNegativeButton("취소", null);
+        if (song.vocalOn) b.setNeutralButton("노래 끄기", (d, w) -> {
+            song.vocalOn = false;
+            engine.setVocal(null, 0);
+            toast("노래를 껐어요 (가사는 남아 있어요)");
+        });
+        b.show();
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }

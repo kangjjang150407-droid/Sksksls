@@ -269,7 +269,10 @@ public class Synth {
     }
 
     /** 곡 전체를 오프라인 렌더링 (WAV 내보내기용). */
-    public static short[] renderSong(Song song, int loops) {
+    public static short[] renderSong(Song song, int loops) { return renderSong(song, loops, null, 0); }
+
+    /** vocal: 44.1kHz 보컬 (곡 첫 스텝 = 0), 반복마다 다시 겹쳐 넣는다 */
+    public static short[] renderSong(Song song, int loops, float[] vocal, float vocalGain) {
         Synth syn = new Synth();
         int sps = samplesPerStep(song.bpm);
         int steps = song.steps();
@@ -277,18 +280,28 @@ public class Synth {
         int total = sps * steps * loops + tail;
         short[] pcm = new short[total];
         float[] buf = new float[sps];
+        float[] mixAll = new float[total];
         int pos = 0;
         for (int l = 0; l < loops; l++) {
             for (int st = 0; st < steps; st++) {
                 syn.triggerStep(song, st);
                 java.util.Arrays.fill(buf, 0);
                 syn.render(buf, 0, sps);
-                for (int i = 0; i < sps; i++) pcm[pos++] = toPcm(buf[i]);
+                for (int i = 0; i < sps; i++) mixAll[pos++] = buf[i];
             }
         }
         float[] tb = new float[tail];
         syn.render(tb, 0, tail);
-        for (int i = 0; i < tail; i++) pcm[pos++] = toPcm(tb[i]);
+        for (int i = 0; i < tail; i++) mixAll[pos++] = tb[i];
+        if (vocal != null) {
+            int loopLen = sps * steps;
+            for (int l = 0; l < loops; l++)
+                for (int i = 0; i < vocal.length; i++) {
+                    int o = l * loopLen + i;
+                    if (o < total) mixAll[o] += vocal[i] * vocalGain;
+                }
+        }
+        for (int i = 0; i < total; i++) pcm[i] = toPcm(mixAll[i]);
         return pcm;
     }
 }

@@ -34,6 +34,11 @@ public class AudioEngine implements Runnable {
 
     public AudioEngine(Song song) { this.song = song; }
 
+    // 노래(보컬) 트랙: 44.1kHz, 곡 첫 스텝 = 0
+    private volatile float[] vocal;
+    private volatile float vocalGain = 0.9f;
+    public void setVocal(float[] v, float gain) { vocal = v; vocalGain = gain; }
+
     public void setReference(float[] audio16k, double startSec) { refAudio = audio16k; refStartSec = startSec; }
     public boolean hasReference() { return refAudio != null; }
     public void setReferenceOn(boolean on) { refOn = on; }
@@ -147,6 +152,14 @@ public class AudioEngine implements Runnable {
                             double fr = rp - i0;
                             mix[pos + k] += (float) ((ref[i0] * (1 - fr) + ref[i0 + 1] * fr) * refGain);
                         }
+                    }
+                }
+                float[] voc = vocal;
+                if (playing && voc != null) {
+                    int sp = (int) songPos;
+                    for (int k = 0; k < n; k++) {
+                        int i = sp + k;
+                        if (i >= 0 && i < voc.length) mix[pos + k] += voc[i] * vocalGain;
                     }
                 }
                 if (playing) { samplesToNext -= n; songPos += n; }

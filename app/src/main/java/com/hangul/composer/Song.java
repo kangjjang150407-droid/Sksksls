@@ -18,6 +18,12 @@ public class Song {
     public String name = "새 노래";
     public int bpm = 110;
     public int bars = 4;
+    /** 노래 가사 (한 글자 = 멜로디 음표 하나) */
+    public String lyrics = "";
+    public boolean vocalOn = false;
+    public int vocalOctave = 0;
+    public float vocalVolume = 0.9f;
+    public String vocalVoice = null;
     public final Track[] tracks;
 
     public Song() {
@@ -97,6 +103,11 @@ public class Song {
         o.put("name", name);
         o.put("bpm", bpm);
         o.put("bars", bars);
+        o.put("lyrics", lyrics);
+        o.put("vocalOn", vocalOn);
+        o.put("vocalOctave", vocalOctave);
+        o.put("vocalVolume", (double) vocalVolume);
+        if (vocalVoice != null) o.put("vocalVoice", vocalVoice);
         JSONArray ts = new JSONArray();
         for (Track t : tracks) {
             JSONObject to = new JSONObject();
@@ -123,6 +134,11 @@ public class Song {
         s.name = o.optString("name", "새 노래");
         s.bpm = clamp(o.optInt("bpm", 110), 40, 240);
         s.bars = clamp(o.optInt("bars", 4), 1, MAX_BARS);
+        s.lyrics = o.optString("lyrics", "");
+        s.vocalOn = o.optBoolean("vocalOn", false);
+        s.vocalOctave = clamp(o.optInt("vocalOctave", 0), -2, 2);
+        s.vocalVolume = (float) o.optDouble("vocalVolume", 0.9);
+        s.vocalVoice = o.has("vocalVoice") ? o.optString("vocalVoice") : null;
         int ver = o.optInt("v", 1);
         JSONArray ts = o.optJSONArray("tracks");
         if (ts != null) {

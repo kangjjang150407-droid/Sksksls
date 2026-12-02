@@ -227,6 +227,15 @@ public class PianoRollView extends View {
             else { p.setColor(0xFF2C2C42); p.setStrokeWidth(1); }
             c.drawLine(x, headerH, x, h, p);
         }
+        // 가사: 멜로디 음표마다 한 음절
+        java.util.Map<Long, String> lyricAt = null;
+        if (t.type == Song.MELODY && song.lyrics != null && !song.lyrics.isEmpty()) {
+            lyricAt = new java.util.HashMap<>();
+            java.util.List<String> syl = VocalSynth.splitLyrics(song.lyrics);
+            java.util.List<int[]> vn = VocalSynth.vocalNotes(song);
+            for (int i = 0; i < vn.size() && i < syl.size(); i++)
+                lyricAt.put((long) vn.get(i)[0] * 1000 + t.rowOfPitch(vn.get(i)[2]), syl.get(i));
+        }
         // 음표
         float pad = 2 * dp, rad = 5 * dp;
         for (int r = firstRow; r <= lastRow; r++) {
@@ -240,7 +249,20 @@ public class PianoRollView extends View {
                 boolean active = playStep >= s && playStep < s + l;
                 p.setColor(active ? 0xFFFFD27A : color);
                 c.drawRoundRect(rect, rad, rad, p);
-                if (l * cellW > 40 * dp && t.type != Song.DRUM) {
+                String lyr = lyricAt == null ? null : lyricAt.get((long) s * 1000 + r);
+                if (lyr != null) {
+                    p.setColor(0xFFFFFFFF);
+                    p.setTextSize(14 * dp);
+                    p.setFakeBoldText(true);
+                    c.drawText(lyr, rect.left + 4 * dp, rect.centerY() + 5 * dp, p);
+                    p.setFakeBoldText(false);
+                    float lw = p.measureText(lyr);
+                    if (l * cellW > lw + 44 * dp) {
+                        p.setColor(0xCC000000);
+                        p.setTextSize(10 * dp);
+                        c.drawText(Song.noteName(t.pitchOfRow(r)), rect.left + lw + 9 * dp, rect.centerY() + 4 * dp, p);
+                    }
+                } else if (l * cellW > 40 * dp && t.type != Song.DRUM) {
                     p.setColor(0xCC000000);
                     p.setTextSize(11 * dp);
                     c.drawText(Song.noteName(t.pitchOfRow(r)), rect.left + 5 * dp, rect.centerY() + 4 * dp, p);
