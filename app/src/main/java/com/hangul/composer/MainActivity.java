@@ -157,11 +157,16 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         top.addView(titleText, new LinearLayout.LayoutParams(0, WC, 1));
         playBtn = button("▶ 재생", 0xFF2FB36E, v -> togglePlay());
         top.addView(playBtn, lp(WC, WC, 0, 3));
-        TextView auto = button("🎲 자동작곡", ACCENT, v -> autoCompose());
-        top.addView(auto, lp(WC, WC, 0, 3));
         TextView menu = button("☰", PANEL, this::showMenu);
         top.addView(menu, lp(WC, WC, 0, 3));
         root.addView(top);
+
+        // ---- 작곡 도우미 ----
+        LinearLayout actions = new LinearLayout(this);
+        actions.setPadding(px(6), 0, px(6), 0);
+        actions.addView(button("🎲 자동작곡", ACCENT, v -> autoCompose()), lp(0, WC, 1, 3));
+        actions.addView(button("🎤 오디오로 작곡", 0xFFE0662F, v -> pickAudio()), lp(0, WC, 1, 3));
+        root.addView(actions);
 
         // ---- 템포 / 마디 ----
         LinearLayout row2 = new LinearLayout(this);
@@ -356,7 +361,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
     private void showMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
         String[] items = {"새 곡", "저장하기", "불러오기", "곡 이름 바꾸기", "자동작곡 (단조)",
-                "WAV로 내보내기", "MIDI로 내보내기", "모든 트랙 지우기", "사용법"};
+                "WAV로 내보내기", "MIDI로 내보내기", "모든 트랙 지우기", "사용법", "🎤 오디오로 작곡하기"};
         for (int i = 0; i < items.length; i++) pm.getMenu().add(0, i, i, items[i]);
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
@@ -372,6 +377,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                     roll.invalidate();
                 }); break;
                 case 8: showHelp(); break;
+                case 9: pickAudio(); break;
             }
             return true;
         });
@@ -444,6 +450,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                         + "• 왼쪽 건반을 누르면 그 음을 미리 들을 수 있어요.\n"
                         + "• 손가락으로 끌어서 이동, 두 손가락으로 확대/축소합니다.\n"
                         + "• 🎲 자동작곡: 코드 진행에 맞춰 곡을 자동으로 만들어 줍니다.\n"
+                        + "• 🎤 오디오로 작곡: 노래·허밍·악기 연주 파일을 고르면 그 음을 찾아 멜로디로 옮기고, 반주도 붙여 줍니다.\n"
                         + "• ☰ 메뉴에서 저장/불러오기, WAV·MIDI 내보내기를 할 수 있어요.\n"
                         + "• 한 칸 = 16분음표, 굵은 세로줄 = 마디 구분입니다.\n\n"
                         + "광고·결제 없이 완전 무료이며, 인터넷 없이 동작합니다.")
@@ -590,6 +597,136 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         } catch (Exception e) {
             toast("내보내기 실패: " + e.getMessage());
         }
+    }
+
+    // ================= 오디오 → 작곡 =================
+
+    private static final int REQ_AUDIO = 41;
+    private static final int MAX_AUDIO_SEC = 90;
+
+    private void pickAudio() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("audio/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/mp4", "application/ogg"});
+        try {
+            startActivityForResult(i, REQ_AUDIO);
+        } catch (Exception e) {
+            Intent g = new Intent(Intent.ACTION_GET_CONTENT);
+            g.addCategory(Intent.CATEGORY_OPENABLE);
+            g.setType("audio/*");
+            try { startActivityForResult(g, REQ_AUDIO); } catch (Exception e2) { toast("파일 선택기를 열 수 없어요."); }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_AUDIO || res != RESULT_OK || data == null || data.getData() == null) return;
+        transcribe(data.getData());
+    }
+
+    private String displayName(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null) return n.replaceAll("\\.[A-Za-z0-9]{1,5}$", "");
+            }
+        } catch (Exception ignored) { }
+        return "오디오 작곡";
+    }
+
+    private void transcribe(Uri uri) {
+        engine.stop();
+        updatePlayButton();
+        final String name = displayName(uri);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(px(24), px(16), px(24), px(8));
+        final TextView msg = new TextView(this);
+        msg.setText("오디오 파일을 읽는 중...");
+        msg.setTextColor(Color.WHITE);
+        box.addView(msg);
+        final android.widget.ProgressBar bar =
+                new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(24)));
+        final AlertDialog dlg = new AlertDialog.Builder(this).setTitle("🎤 음 분석 중").setView(box)
+                .setCancelable(false).show();
+        new Thread(() -> {
+            try {
+                AudioDecoder.Decoded d = AudioDecoder.decode(this, uri, MAX_AUDIO_SEC);
+                if (d.samples.length < d.sampleRate / 2) throw new Exception("오디오가 너무 짧아요");
+                handler.post(() -> { msg.setText("음 높이를 찾는 중..."); bar.setProgress(5); });
+                float[] x = Transcriber.resample(d.samples, d.sampleRate);
+                final Transcriber.Result r = Transcriber.analyze(x, pc ->
+                        handler.post(() -> bar.setProgress(5 + pc * 95 / 100)));
+                handler.post(() -> {
+                    dlg.dismiss();
+                    showTranscribeResult(r, name, d.truncated);
+                });
+            } catch (Throwable e) {
+                handler.post(() -> {
+                    dlg.dismiss();
+                    new AlertDialog.Builder(this).setTitle("분석 실패")
+                            .setMessage("이 파일을 읽지 못했어요.\n(" + e.getMessage() + ")\n\nmp3, m4a, wav 같은 일반 오디오 파일을 사용해 주세요.")
+                            .setPositiveButton("확인", null).show();
+                });
+            }
+        }).start();
+    }
+
+    private void showTranscribeResult(Transcriber.Result r, String name, boolean truncated) {
+        if (r.notes.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("음을 찾지 못했어요")
+                    .setMessage("목소리나 악기 하나로 또렷하게 부르거나 연주한 파일일수록 잘 인식돼요.\n"
+                            + "반주가 크게 섞인 노래나 잡음이 많은 녹음은 인식이 어려울 수 있어요.")
+                    .setPositiveButton("확인", null).show();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(px(24), px(12), px(24), 0);
+        TextView info = new TextView(this);
+        info.setTextColor(Color.WHITE);
+        info.setTextSize(15);
+        info.setText("찾은 음표: " + r.notes.size() + "개\n"
+                + "추정 조성: " + AutoComposer.keyName(r.key, r.minor) + "\n"
+                + String.format(java.util.Locale.KOREA, "길이: %.1f초", r.seconds)
+                + (truncated ? "\n(앞부분 " + MAX_AUDIO_SEC + "초만 분석했어요)" : ""));
+        box.addView(info);
+        TextView bl = new TextView(this);
+        bl.setText("\n빠르기 (BPM, 자동 추정값 - 직접 고칠 수 있어요)");
+        bl.setTextColor(0xFFB8B8D8);
+        box.addView(bl);
+        final EditText bpmEdit = new EditText(this);
+        bpmEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
+        bpmEdit.setText(String.valueOf((int) r.bpm));
+        box.addView(bpmEdit);
+        final android.widget.CheckBox acc = new android.widget.CheckBox(this);
+        acc.setText("멜로디에 맞는 베이스·드럼 반주 자동 생성");
+        acc.setChecked(true);
+        box.addView(acc);
+        new AlertDialog.Builder(this).setTitle("🎶 분석 완료").setView(box)
+                .setPositiveButton("이 음으로 작곡하기", (dd, w) -> {
+                    int bpm = (int) r.bpm;
+                    try { bpm = Integer.parseInt(bpmEdit.getText().toString().trim()); } catch (Exception ignored) { }
+                    bpm = Math.max(40, Math.min(240, bpm));
+                    Song ns = new Song();
+                    ns.name = name;
+                    int count = Transcriber.applyToSong(ns, r, bpm, false);
+                    String chords = acc.isChecked() ? AutoComposer.accompany(ns, r.key, r.minor) : null;
+                    song = ns;
+                    curTrack = Song.MELODY;
+                    refreshAll();
+                    String t = "멜로디 " + count + "음 · " + ns.bars + "마디";
+                    if (chords != null) t += "\n코드: " + chords;
+                    Toast.makeText(this, "🎶 " + t, Toast.LENGTH_LONG).show();
+                    engine.play();
+                    updatePlayButton();
+                })
+                .setNegativeButton("취소", null).show();
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }

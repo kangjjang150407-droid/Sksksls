@@ -7,7 +7,7 @@ import org.json.JSONObject;
 public class Song {
     public static final int MELODY = 0, BASS = 1, DRUM = 2;
     public static final int STEPS_PER_BAR = 16;
-    public static final int MAX_BARS = 16;
+    public static final int MAX_BARS = 32;
     public static final int MAX_STEPS = MAX_BARS * STEPS_PER_BAR;
 
     public static final String[] NOTE_NAMES =

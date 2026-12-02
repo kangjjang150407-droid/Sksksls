@@ -33,42 +33,11 @@ public class AutoComposer {
         s.bpm = 84 + r.nextInt(9) * 6;
         int steps = s.steps();
 
-        // ----- 드럼 -----
-        Song.Track d = s.tracks[Song.DRUM];
-        boolean busy = r.nextBoolean();
-        for (int b = 0; b < s.bars; b++) {
-            int o = b * 16;
-            d.addNote(0, o, 1, steps);
-            d.addNote(0, o + 8, 1, steps);
-            if (busy) d.addNote(0, o + 10, 1, steps);
-            if (r.nextInt(3) == 0) d.addNote(0, o + 6, 1, steps);
-            d.addNote(1, o + 4, 1, steps);
-            d.addNote(1, o + 12, 1, steps);
-            for (int k = 0; k < 16; k += 2) d.addNote(3, o + k, 1, steps);
-            if (b % 4 == 3) { d.addNote(4, o + 14, 1, steps); d.len[3][o + 14] = 0; d.addNote(2, o + 12, 1, steps); }
-            if (b % 4 == 3 && busy) { d.addNote(5, o + 13, 1, steps); d.addNote(5, o + 15, 1, steps); }
-        }
-
-        // ----- 베이스 -----
+        addDrums(s, r);
+        int[] degs = new int[s.bars];
+        for (int b = 0; b < s.bars; b++) degs[b] = prog[b % 4];
+        addBass(s, key, scale, degs, r.nextInt(3));
         Song.Track bass = s.tracks[Song.BASS];
-        int bp = r.nextInt(3);
-        for (int b = 0; b < s.bars; b++) {
-            int deg = prog[b % 4];
-            int root = bassPitch(bass, key + scale[deg]);
-            int fifth = bassPitch(bass, key + scale[(deg + 4) % 7]);
-            int o = b * 16;
-            if (bp == 0) {
-                for (int k = 0; k < 16; k += 4) bass.addNote(bass.rowOfPitch(root), o + k, 3, steps);
-            } else if (bp == 1) {
-                bass.addNote(bass.rowOfPitch(root), o, 6, steps);
-                bass.addNote(bass.rowOfPitch(root), o + 6, 2, steps);
-                bass.addNote(bass.rowOfPitch(fifth), o + 8, 4, steps);
-                bass.addNote(bass.rowOfPitch(root), o + 12, 4, steps);
-            } else {
-                for (int k = 0; k < 16; k += 2)
-                    bass.addNote(bass.rowOfPitch(k == 12 ? fifth : root), o + k, 2, steps);
-            }
-        }
 
         // ----- 멜로디 -----
         Song.Track m = s.tracks[Song.MELODY];
@@ -106,6 +75,109 @@ public class AutoComposer {
         bass.instrument = r.nextBoolean() ? 1 : 3;
         return KEY_NAMES[key] + (minor ? "단조" : "장조") + " · 코드 " + PROG_NAMES[pi] + " · BPM " + s.bpm;
     }
+
+    static void addDrums(Song s, Random r) {
+        int steps = s.steps();
+        Song.Track d = s.tracks[Song.DRUM];
+        boolean busy = r.nextBoolean();
+        for (int b = 0; b < s.bars; b++) {
+            int o = b * 16;
+            d.addNote(0, o, 1, steps);
+            d.addNote(0, o + 8, 1, steps);
+            if (busy) d.addNote(0, o + 10, 1, steps);
+            if (r.nextInt(3) == 0) d.addNote(0, o + 6, 1, steps);
+            d.addNote(1, o + 4, 1, steps);
+            d.addNote(1, o + 12, 1, steps);
+            for (int k = 0; k < 16; k += 2) d.addNote(3, o + k, 1, steps);
+            if (b % 4 == 3) { d.addNote(4, o + 14, 1, steps); d.len[3][o + 14] = 0; d.addNote(2, o + 12, 1, steps); }
+            if (b % 4 == 3 && busy) { d.addNote(5, o + 13, 1, steps); d.addNote(5, o + 15, 1, steps); }
+        }
+    }
+
+    static void addBass(Song s, int key, int[] scale, int[] degs, int bp) {
+        int steps = s.steps();
+        Song.Track bass = s.tracks[Song.BASS];
+        for (int b = 0; b < s.bars; b++) {
+            int deg = degs[b];
+            int root = bassPitch(bass, key + scale[deg]);
+            int fifth = bassPitch(bass, key + scale[(deg + 4) % 7]);
+            int o = b * 16;
+            if (bp == 0) {
+                for (int k = 0; k < 16; k += 4) bass.addNote(bass.rowOfPitch(root), o + k, 3, steps);
+            } else if (bp == 1) {
+                bass.addNote(bass.rowOfPitch(root), o, 6, steps);
+                bass.addNote(bass.rowOfPitch(root), o + 6, 2, steps);
+                bass.addNote(bass.rowOfPitch(fifth), o + 8, 4, steps);
+                bass.addNote(bass.rowOfPitch(root), o + 12, 4, steps);
+            } else {
+                for (int k = 0; k < 16; k += 2)
+                    bass.addNote(bass.rowOfPitch(k == 12 ? fifth : root), o + k, 2, steps);
+            }
+        }
+    }
+
+    /** 이미 있는 멜로디에 어울리는 코드를 마디마다 골라 베이스·드럼 반주를 만든다. 반환: 코드 이름 목록 */
+    public static String accompany(Song s, int key, boolean minor) {
+        Random r = new Random();
+        int[] scale = minor ? MINOR : MAJOR;
+        Song.Track m = s.tracks[Song.MELODY];
+        s.tracks[Song.BASS].clear();
+        s.tracks[Song.DRUM].clear();
+        int[] cands = minor ? new int[]{0, 2, 3, 4, 5, 6} : new int[]{0, 1, 2, 3, 4, 5};
+        int[] degs = new int[s.bars];
+        int prev = 0;
+        StringBuilder names = new StringBuilder();
+        for (int b = 0; b < s.bars; b++) {
+            double[] w = new double[12]; // 이 마디 음표의 음이름별 길이 (강박 가중)
+            for (int row = 0; row < m.rows; row++)
+                for (int st = 0; st < s.steps(); st++) {
+                    int l = m.len[row][st];
+                    if (l <= 0) continue;
+                    int a = Math.max(st, b * 16), e = Math.min(st + l, b * 16 + 16);
+                    if (e <= a) continue;
+                    double wt = e - a;
+                    if (st >= b * 16 && (st % 4) == 0) wt *= 1.5;
+                    w[m.pitchOfRow(row) % 12] += wt;
+                }
+            int best = 0;
+            double bestScore = -1e9;
+            for (int deg : cands) {
+                int[] tones = {scale[deg], scale[(deg + 2) % 7], scale[(deg + 4) % 7]};
+                double sc = 0;
+                for (int pc = 0; pc < 12; pc++) {
+                    if (w[pc] == 0) continue;
+                    int rel = ((pc - key) % 12 + 12) % 12;
+                    boolean tone = rel == tones[0] || rel == tones[1] || rel == tones[2];
+                    sc += tone ? w[pc] : -0.4 * w[pc];
+                    if (rel == tones[0]) sc += 0.3 * w[pc];
+                }
+                if (deg == 0) sc += 0.8;                       // 으뜸화음 약간 선호
+                if (deg == 0 && (b == 0 || b == s.bars - 1)) sc += 3; // 처음·끝은 으뜸화음
+                if (deg == prev) sc -= 0.5;                     // 같은 코드 반복은 살짝 감점
+                if (sc > bestScore) { bestScore = sc; best = deg; }
+            }
+            degs[b] = best;
+            prev = best;
+            if (b < 8) names.append(b == 0 ? "" : "-").append(chordName(key + scale[best], minor, best));
+        }
+        addDrums(s, r);
+        addBass(s, key, scale, degs, 1);
+        s.tracks[Song.BASS].instrument = 1;
+        return KEY_NAMES[key] + (minor ? "단조" : "장조") + " · " + names + (s.bars > 8 ? "…" : "");
+    }
+
+    private static final String[] CHORD_ROOTS = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+
+    private static String chordName(int pc, boolean minorKey, int deg) {
+        String root = CHORD_ROOTS[((pc % 12) + 12) % 12];
+        boolean minorChord;
+        if (!minorKey) minorChord = deg == 1 || deg == 2 || deg == 5;
+        else minorChord = deg == 0 || deg == 3 || deg == 4;
+        boolean dim = (!minorKey && deg == 6) || (minorKey && deg == 1);
+        return root + (dim ? "dim" : minorChord ? "m" : "");
+    }
+
+    public static String keyName(int key, boolean minor) { return KEY_NAMES[key] + (minor ? "단조" : "장조"); }
 
     private static int bassPitch(Song.Track bass, int pc) {
         int p = 36 + ((pc % 12) + 12) % 12; // 도2 ~ 시2
