@@ -52,7 +52,9 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
     private AudioEngine engine;
     private PianoRollView roll;
     private TextView playBtn, bpmText, barsText, titleText, muteBtn;
-    private TextView[] trackTabs = new TextView[3];
+    private LinearLayout tabsRow;
+    private HorizontalScrollView tabsScroll;
+    private final int[] instOrder = Synth.displayOrder();
     private Spinner instSpinner, lenSpinner;
     private SeekBar volBar;
     private LinearLayout instBox;
@@ -198,14 +200,12 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         root.addView(row2);
 
         // ---- 트랙 탭 ----
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setPadding(px(6), px(2), px(6), 0);
-        for (int i = 0; i < 3; i++) {
-            final int ti = i;
-            trackTabs[i] = button(Song.TRACK_NAMES[i], PANEL, v -> selectTrack(ti));
-            tabs.addView(trackTabs[i], lp(0, WC, 1, 3));
-        }
-        root.addView(tabs);
+        tabsScroll = new HorizontalScrollView(this);
+        tabsScroll.setHorizontalScrollBarEnabled(false);
+        tabsRow = new LinearLayout(this);
+        tabsRow.setPadding(px(6), px(2), px(6), 0);
+        tabsScroll.addView(tabsRow);
+        root.addView(tabsScroll);
 
         // ---- 트랙 옵션 ----
         HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -218,11 +218,15 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         instBox.setGravity(Gravity.CENTER_VERTICAL);
         instBox.addView(label("악기"));
         instSpinner = new Spinner(this);
-        instSpinner.setAdapter(adapter(Synth.INSTRUMENTS));
+        String[] instNames = new String[instOrder.length];
+        for (int i = 0; i < instOrder.length; i++) instNames[i] = Synth.displayName(instOrder[i]);
+        instSpinner.setAdapter(adapter(instNames));
         instSpinner.setOnItemSelectedListener(new SimpleSelect(pos -> {
-            if (suppressUi || song.tracks[curTrack].instrument == pos) return;
-            song.tracks[curTrack].instrument = pos;
-            onPreview(curTrack, song.tracks[curTrack].rowOfPitch(curTrack == Song.MELODY ? 72 : 40));
+            int inst = instOrder[pos];
+            if (suppressUi || song.tracks[curTrack].instrument == inst) return;
+            song.tracks[curTrack].instrument = inst;
+            Song.Track ct = song.tracks[curTrack];
+            onPreview(curTrack, ct.rowOfPitch(ct.type == Song.BASS ? 40 : 67));
         }));
         instBox.addView(instSpinner);
         opts.addView(instBox);
@@ -249,6 +253,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
             Song.Track t = song.tracks[curTrack];
             t.muted = !t.muted;
             refreshTrackUi();
+            rebuildTabs();
         });
         opts.addView(muteBtn, lp(WC, WC, 0, 3));
         opts.addView(button("지우기", 0xFF7A2E3A, v -> confirmClearTrack()), lp(WC, WC, 0, 3));
@@ -300,18 +305,163 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
     }
 
     private void selectTrack(int t) {
-        curTrack = t;
-        for (int i = 0; i < 3; i++)
-            trackTabs[i].setBackground(round(i == t ? PianoRollView.TRACK_COLORS[i] : PANEL));
-        roll.setTrack(t);
+        curTrack = Math.max(0, Math.min(t, song.tracks.length - 1));
+        rebuildTabs();
+        roll.setTrack(curTrack);
         refreshTrackUi();
+    }
+
+    /** 트랙 탭 다시 그리기: 트랙마다 버튼 + 끝에 [＋ 악기 추가] */
+    private void rebuildTabs() {
+        tabsRow.removeAllViews();
+        int WC = ViewGroup.LayoutParams.WRAP_CONTENT;
+        for (int i = 0; i < song.tracks.length; i++) {
+            final int ti = i;
+            Song.Track t = song.tracks[i];
+            String label = t.name + (t.muted ? " 🔇" : "");
+            TextView b = button(label, i == curTrack ? PianoRollView.colorOf(i) : PANEL, v -> selectTrack(ti));
+            b.setOnLongClickListener(v -> { trackMenu(ti); return true; });
+            b.setMinWidth(px(72));
+            tabsRow.addView(b, lp(WC, WC, 0, 3));
+        }
+        if (song.tracks.length < Song.MAX_TRACKS)
+            tabsRow.addView(button("＋ 악기 추가", 0xFF2E5E4E, v -> addTrackDialog()), lp(WC, WC, 0, 3));
+        final int sel = curTrack;
+        tabsScroll.post(() -> {
+            View c = tabsRow.getChildAt(sel);
+            if (c != null && (c.getLeft() < tabsScroll.getScrollX()
+                    || c.getRight() > tabsScroll.getScrollX() + tabsScroll.getWidth()))
+                tabsScroll.smoothScrollTo(Math.max(0, c.getLeft() - px(20)), 0);
+        });
+    }
+
+    // ---- 악기(트랙) 추가 ----
+    private static final Object[][] TRACK_PRESETS = {
+            // {보여줄 이름, 트랙 이름, 종류, 악기, 채우기}
+            {"🎹 피아노 반주 (리듬 코드)", "피아노", Song.INST, 0, Song.FILL_RHYTHM},
+            {"🎹 일렉피아노 (길게 깔기)", "일렉피아노", Song.INST, 8, Song.FILL_PAD},
+            {"🎻 스트링 (길게 깔기)", "스트링", Song.INST, 5, Song.FILL_PAD},
+            {"🎛 신스 패드 (길게 깔기)", "신스패드", Song.INST, 21, Song.FILL_PAD},
+            {"🎸 기타 아르페지오", "기타", Song.INST, 3, Song.FILL_ARP},
+            {"🎸 일렉기타 (리듬 코드)", "일렉기타", Song.INST, 14, Song.FILL_RHYTHM},
+            {"🪕 하프 아르페지오", "하프", Song.INST, 13, Song.FILL_ARP},
+            {"🎺 브라스 (리듬 코드)", "브라스", Song.INST, 17, Song.FILL_RHYTHM},
+            {"🎤 합창 (길게 깔기)", "합창", Song.INST, 23, Song.FILL_PAD},
+            {"🔔 마림바 아르페지오", "마림바", Song.INST, 11, Song.FILL_ARP},
+            {"🇰🇷 가야금 아르페지오", "가야금", Song.INST, 24, Song.FILL_ARP},
+            {"🇰🇷 해금 (길게 깔기)", "해금", Song.INST, 26, Song.FILL_PAD},
+            {"🥁 퍼커션 (쉐이커·탬버린·콩가)", "퍼커션", Song.DRUM, 0, Song.FILL_PERC},
+            {"🇰🇷 장구 장단", "장구", Song.DRUM, 0, Song.FILL_JANGGU},
+            {"✏️ 빈 악기 트랙 (직접 찍기)", "악기", Song.INST, 0, Song.FILL_NONE},
+            {"✏️ 빈 드럼 트랙 (직접 찍기)", "타악기", Song.DRUM, 0, Song.FILL_NONE},
+    };
+
+    private void addTrackDialog() {
+        if (song.tracks.length >= Song.MAX_TRACKS) { toast("트랙은 최대 " + Song.MAX_TRACKS + "개까지예요."); return; }
+        String[] items = new String[TRACK_PRESETS.length];
+        for (int i = 0; i < items.length; i++) items[i] = (String) TRACK_PRESETS[i][0];
+        new AlertDialog.Builder(this).setTitle("＋ 어떤 악기를 추가할까요?")
+                .setItems(items, (d, w) -> {
+                    Object[] pr = TRACK_PRESETS[w];
+                    Song.Track t = Song.newTrack((Integer) pr[2], uniqueName((String) pr[1]), (Integer) pr[3]);
+                    t.fill = (Integer) pr[4];
+                    int idx = song.addTrack(t);
+                    if (idx < 0) return;
+                    if (t.fill != Song.FILL_NONE) {
+                        AutoComposer.fillTrack(song, idx);
+                        boolean noMelody = song.tracks[Song.MELODY].isEmpty();
+                        toast(noMelody ? "멜로디가 아직 없어서 기본 코드로 채웠어요. 멜로디를 만든 뒤 탭을 길게 눌러 '다시 채우기' 하세요."
+                                : "멜로디 코드에 맞춰 자동으로 채웠어요. 탭을 길게 누르면 메뉴가 나와요.");
+                    }
+                    selectTrack(idx);
+                })
+                .setNegativeButton("취소", null).show();
+    }
+
+    private String uniqueName(String base) {
+        String n = base;
+        int k = 2;
+        boolean dup = true;
+        while (dup) {
+            dup = false;
+            for (Song.Track t : song.tracks) if (t.name.equals(n)) { dup = true; n = base + k++; break; }
+        }
+        return n;
+    }
+
+    private static final String[] FILL_NAMES_INST = {"직접 찍기 (자동 채우기 없음)", "길게 깔기 (패드)", "리듬 코드", "아르페지오"};
+    private static final String[] FILL_NAMES_DRUM = {"직접 찍기 (자동 채우기 없음)", "퍼커션 패턴", "장구 장단"};
+
+    private void trackMenu(int ti) {
+        final Song.Track t = song.tracks[ti];
+        final boolean extra = ti >= Song.BASE_TRACKS;
+        java.util.List<String> items = new java.util.ArrayList<>();
+        items.add("✏️ 이름 바꾸기");
+        items.add(t.muted ? "🔊 음소거 해제" : "🔇 음소거");
+        if (extra) {
+            items.add("🪄 자동 채우기 방식 바꾸기");
+            if (t.fill != Song.FILL_NONE) items.add("🔄 멜로디에 맞춰 다시 채우기");
+        }
+        items.add("📄 트랙 복제");
+        if (extra) items.add("🗑 트랙 삭제");
+        new AlertDialog.Builder(this).setTitle(t.name)
+                .setItems(items.toArray(new String[0]), (d, w) -> {
+                    String it = items.get(w);
+                    if (it.startsWith("✏️")) {
+                        EditText e = new EditText(this);
+                        e.setText(t.name);
+                        e.setSelectAllOnFocus(true);
+                        new AlertDialog.Builder(this).setTitle("트랙 이름").setView(e)
+                                .setPositiveButton("확인", (d2, w2) -> {
+                                    String n = e.getText().toString().trim();
+                                    if (!n.isEmpty()) t.name = n.length() > 12 ? n.substring(0, 12) : n;
+                                    rebuildTabs();
+                                    roll.invalidate();
+                                }).setNegativeButton("취소", null).show();
+                    } else if (it.startsWith("🔊") || it.startsWith("🔇")) {
+                        t.muted = !t.muted;
+                        selectTrack(curTrack);
+                    } else if (it.startsWith("🪄")) {
+                        final boolean drum = t.type == Song.DRUM;
+                        String[] names = drum ? FILL_NAMES_DRUM : FILL_NAMES_INST;
+                        int cur = drum ? (t.fill == Song.FILL_PERC ? 1 : t.fill == Song.FILL_JANGGU ? 2 : 0) : Math.min(3, t.fill);
+                        new AlertDialog.Builder(this).setTitle("자동 채우기 방식")
+                                .setSingleChoiceItems(names, cur, (d2, w2) -> {
+                                    t.fill = drum ? (w2 == 1 ? Song.FILL_PERC : w2 == 2 ? Song.FILL_JANGGU : Song.FILL_NONE) : w2;
+                                    if (t.fill != Song.FILL_NONE) AutoComposer.fillTrack(song, ti);
+                                    d2.dismiss();
+                                    selectTrack(ti);
+                                }).setNegativeButton("취소", null).show();
+                    } else if (it.startsWith("🔄")) {
+                        AutoComposer.fillTrack(song, ti);
+                        roll.invalidate();
+                        toast("다시 채웠어요.");
+                    } else if (it.startsWith("📄")) {
+                        if (song.tracks.length >= Song.MAX_TRACKS) { toast("트랙이 가득 찼어요."); return; }
+                        Song.Track c = Song.newTrack(t.type == Song.MELODY ? Song.INST : t.type, uniqueName(t.name), t.instrument);
+                        c.volume = t.volume;
+                        c.fill = t.fill;
+                        for (int r = 0; r < Math.min(t.rows, c.rows); r++) {
+                            int rr = t.type == c.type ? r : c.rowOfPitch(t.pitchOfRow(r));
+                            if (rr >= 0 && rr < c.rows) System.arraycopy(t.len[r], 0, c.len[rr], 0, Song.MAX_STEPS);
+                        }
+                        selectTrack(song.addTrack(c));
+                    } else if (it.startsWith("🗑")) {
+                        confirm("'" + t.name + "' 트랙을 삭제할까요?", () -> {
+                            song.removeTrack(ti);
+                            selectTrack(Math.min(curTrack, song.tracks.length - 1));
+                        });
+                    }
+                }).show();
     }
 
     private void refreshTrackUi() {
         Song.Track tr = song.tracks[curTrack];
         suppressUi = true;
         instBox.setVisibility(tr.type == Song.DRUM ? View.GONE : View.VISIBLE);
-        instSpinner.setSelection(tr.instrument);
+        int ip = 0;
+        for (int i = 0; i < instOrder.length; i++) if (instOrder[i] == tr.instrument) ip = i;
+        instSpinner.setSelection(ip);
         volBar.setProgress(Math.round(tr.volume * 100));
         muteBtn.setText(tr.muted ? "🔇 음소거" : "🔊");
         lenSpinner.setEnabled(tr.type != Song.DRUM);
@@ -354,6 +504,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                     }
         }
         song.bars = nb;
+        if (d > 0) AutoComposer.fillExtraTracks(song); // 자동 채우기 트랙은 늘어난 마디까지
         barsText.setText(song.bars + "마디");
         roll.setSong(song);
     }
@@ -362,7 +513,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         Song.Track t = song.tracks[track];
         if (t.type == Song.DRUM) engine.preview(Synth.makeDrum(row, t.volume));
         else engine.preview(Synth.makeNote(t.instrument, t.pitchOfRow(row), Synth.SR * 3 / 10,
-                t.volume * (t.type == Song.BASS ? 0.32f : 0.24f)));
+                t.volume * (t.type == Song.BASS ? 0.32f : t.type == Song.INST ? 0.2f : 0.24f)));
     }
 
     @Override public void onEdited() { }
@@ -410,7 +561,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
     }
 
     private void confirmClearTrack() {
-        confirm(Song.TRACK_NAMES[curTrack] + " 트랙의 음표를 모두 지울까요?", () -> {
+        confirm(song.tracks[curTrack].name + " 트랙의 음표를 모두 지울까요?", () -> {
             song.tracks[curTrack].clear();
             roll.invalidate();
         });
@@ -466,6 +617,9 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
     private void showHelp() {
         new AlertDialog.Builder(this).setTitle("🎵 한글 작곡실 사용법")
                 .setMessage("• 위쪽 탭에서 멜로디 / 베이스 / 드럼 트랙을 고르세요.\n"
+                        + "• [＋ 악기 추가]로 피아노·스트링·기타·브라스·합창·가야금·장구 등 트랙을 최대 10개까지 더할 수 있어요. 멜로디 코드에 맞춰 자동으로 채워 줘요.\n"
+                        + "• 트랙 탭을 길게 누르면 이름 바꾸기·다시 채우기·복제·삭제 메뉴가 나와요.\n"
+                        + "• 악기는 31종(건반·현·관악기·벨·신스·합창·국악기), 드럼은 16종(장구·북 포함)이에요.\n"
                         + "• 격자 칸을 누르면 음표가 생기고, 다시 누르면 지워집니다.\n"
                         + "• '음 길이'로 새로 찍을 음표의 길이를 정합니다.\n"
                         + "• 왼쪽 건반을 누르면 그 음을 미리 들을 수 있어요.\n"
@@ -758,6 +912,14 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                     Song ns = new Song();
                     ns.name = name;
                     int count = Transcriber.applyToSong(ns, r, bpm, false, snapBox.isChecked());
+                    // 추가해 둔 악기 트랙은 그대로 가져와서 새 멜로디에 맞춰 다시 채움
+                    for (int ti = Song.BASE_TRACKS; ti < song.tracks.length; ti++) {
+                        Song.Track ot = song.tracks[ti];
+                        Song.Track nt = Song.newTrack(ot.type, ot.name, ot.instrument);
+                        nt.fill = ot.fill; nt.volume = ot.volume; nt.muted = ot.muted;
+                        ns.addTrack(nt);
+                    }
+                    if (!acc.isChecked()) AutoComposer.fillExtraTracks(ns);
                     engine.setReference(lastAudio, r.songStartSec);
                     engine.setReferenceOn(refBox.isChecked());
                     String chords = acc.isChecked() ? AutoComposer.accompany(ns, r.key, r.minor) : null;

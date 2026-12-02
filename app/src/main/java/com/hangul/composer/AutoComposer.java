@@ -73,6 +73,7 @@ public class AutoComposer {
         int[] insts = {0, 1, 3, 4, 5, 6, 7};
         m.instrument = insts[r.nextInt(insts.length)];
         bass.instrument = r.nextBoolean() ? 1 : 3;
+        fillExtraTracks(s, key, minor, degs);
         return KEY_NAMES[key] + (minor ? "단조" : "장조") + " · 코드 " + PROG_NAMES[pi] + " · BPM " + s.bpm;
     }
 
@@ -116,19 +117,15 @@ public class AutoComposer {
         }
     }
 
-    /** 이미 있는 멜로디에 어울리는 코드를 마디마다 골라 베이스·드럼 반주를 만든다. 반환: 코드 이름 목록 */
-    public static String accompany(Song s, int key, boolean minor) {
-        Random r = new Random();
+    /** 멜로디에 어울리는 코드를 마디마다 고른다 (음계 도수 0~6) */
+    public static int[] chooseChords(Song s, int key, boolean minor) {
         int[] scale = minor ? MINOR : MAJOR;
         Song.Track m = s.tracks[Song.MELODY];
-        s.tracks[Song.BASS].clear();
-        s.tracks[Song.DRUM].clear();
         int[] cands = minor ? new int[]{0, 2, 3, 4, 5, 6} : new int[]{0, 1, 2, 3, 4, 5};
         int[] degs = new int[s.bars];
         int prev = 0;
-        StringBuilder names = new StringBuilder();
         for (int b = 0; b < s.bars; b++) {
-            double[] w = new double[12]; // 이 마디 음표의 음이름별 길이 (강박 가중)
+            double[] w = new double[12];
             for (int row = 0; row < m.rows; row++)
                 for (int st = 0; st < s.steps(); st++) {
                     int l = m.len[row][st];
@@ -151,19 +148,155 @@ public class AutoComposer {
                     sc += tone ? w[pc] : -0.4 * w[pc];
                     if (rel == tones[0]) sc += 0.3 * w[pc];
                 }
-                if (deg == 0) sc += 0.8;                       // 으뜸화음 약간 선호
-                if (deg == 0 && (b == 0 || b == s.bars - 1)) sc += 3; // 처음·끝은 으뜸화음
-                if (deg == prev) sc -= 0.5;                     // 같은 코드 반복은 살짝 감점
+                if (deg == 0) sc += 0.8;
+                if (deg == 0 && (b == 0 || b == s.bars - 1)) sc += 3;
+                if (deg == prev) sc -= 0.5;
                 if (sc > bestScore) { bestScore = sc; best = deg; }
             }
             degs[b] = best;
             prev = best;
-            if (b < 8) names.append(b == 0 ? "" : "-").append(chordName(key + scale[best], minor, best));
         }
+        return degs;
+    }
+
+    private static final double[] MAJOR_PROFILE = {6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88};
+    private static final double[] MINOR_PROFILE = {6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17};
+
+    /** 멜로디(없으면 베이스)로 조성 추정. 반환 {조 0~11, 단조면 1} */
+    public static int[] detectKey(Song s) {
+        double[] h = new double[12];
+        for (int ti : new int[]{Song.MELODY, Song.BASS}) {
+            Song.Track t = s.tracks[ti];
+            for (int r = 0; r < t.rows; r++)
+                for (int st = 0; st < s.steps(); st++)
+                    if (t.len[r][st] > 0) h[t.pitchOfRow(r) % 12] += t.len[r][st] * (ti == Song.MELODY ? 1 : 0.5);
+        }
+        int bestK = 0, bestM = 0;
+        double best = -2;
+        for (int k = 0; k < 12; k++)
+            for (int mi = 0; mi < 2; mi++) {
+                double[] p = mi == 0 ? MAJOR_PROFILE : MINOR_PROFILE;
+                double ma = 0, mb = 0;
+                for (int i = 0; i < 12; i++) { ma += h[i]; mb += p[((i - k) % 12 + 12) % 12]; }
+                ma /= 12; mb /= 12;
+                double num = 0, da = 0, db = 0;
+                for (int i = 0; i < 12; i++) {
+                    double x = h[i] - ma, y = p[((i - k) % 12 + 12) % 12] - mb;
+                    num += x * y; da += x * x; db += y * y;
+                }
+                double c = da * db > 0 ? num / Math.sqrt(da * db) : 0;
+                if (c > best + 1e-9 || (Math.abs(c - best) < 1e-9 && mi == 0)) { best = c; bestK = k; bestM = mi; }
+            }
+        return new int[]{bestK, bestM};
+    }
+
+    /** 이미 있는 멜로디에 어울리는 코드를 마디마다 골라 베이스·드럼 반주를 만든다. 반환: 코드 이름 목록 */
+    public static String accompany(Song s, int key, boolean minor) {
+        Random r = new Random();
+        int[] scale = minor ? MINOR : MAJOR;
+        s.tracks[Song.BASS].clear();
+        s.tracks[Song.DRUM].clear();
+        int[] degs = chooseChords(s, key, minor);
+        StringBuilder names = new StringBuilder();
+        for (int b = 0; b < Math.min(8, s.bars); b++)
+            names.append(b == 0 ? "" : "-").append(chordName(key + scale[degs[b]], minor, degs[b]));
         addDrums(s, r);
         addBass(s, key, scale, degs, 1);
         s.tracks[Song.BASS].instrument = 1;
+        fillExtraTracks(s, key, minor, degs);
         return KEY_NAMES[key] + (minor ? "단조" : "장조") + " · " + names + (s.bars > 8 ? "…" : "");
+    }
+
+    // ---------------- 추가 트랙 자동 채우기 ----------------
+
+    /** 자동 채우기 방식이 정해진 추가 트랙(4번째부터)을 모두 다시 채운다 */
+    public static void fillExtraTracks(Song s) {
+        boolean any = false;
+        for (int i = Song.BASE_TRACKS; i < s.tracks.length; i++) if (s.tracks[i].fill != Song.FILL_NONE) any = true;
+        if (!any) return;
+        int[] k = detectKey(s);
+        fillExtraTracks(s, k[0], k[1] == 1, chooseChords(s, k[0], k[1] == 1));
+    }
+
+    static void fillExtraTracks(Song s, int key, boolean minor, int[] degs) {
+        for (int i = Song.BASE_TRACKS; i < s.tracks.length; i++)
+            if (s.tracks[i].fill != Song.FILL_NONE) fillTrack(s, i, key, minor, degs);
+    }
+
+    /** 트랙 하나를 정해진 방식으로 채운다 (조성·코드는 멜로디에서 추정) */
+    public static void fillTrack(Song s, int idx) {
+        int[] k = detectKey(s);
+        fillTrack(s, idx, k[0], k[1] == 1, chooseChords(s, k[0], k[1] == 1));
+    }
+
+    static void fillTrack(Song s, int idx, int key, boolean minor, int[] degs) {
+        Song.Track t = s.tracks[idx];
+        t.clear();
+        int steps = s.steps();
+        int[] scale = minor ? MINOR : MAJOR;
+        if (t.type == Song.DRUM) {
+            for (int b = 0; b < s.bars; b++) {
+                int o = b * 16;
+                if (t.fill == Song.FILL_JANGGU) {
+                    // 장구: 덩(쿵+덕) . . 덕 . . 쿵 . 덕 . 덕 . 쿵 . 덕 .
+                    t.addNote(13, o, 1, steps); t.addNote(14, o, 1, steps);
+                    t.addNote(14, o + 3, 1, steps);
+                    t.addNote(13, o + 6, 1, steps);
+                    t.addNote(14, o + 8, 1, steps);
+                    t.addNote(14, o + 10, 1, steps);
+                    t.addNote(13, o + 12, 1, steps);
+                    t.addNote(14, o + 14, 1, steps);
+                    if (b % 4 == 3) { t.addNote(15, o + 12, 1, steps); t.addNote(13, o + 15, 1, steps); }
+                } else { // 퍼커션: 쉐이커 16분, 탬버린 2·4박, 콩가, 마디 첫 박 크래시(4마디마다)
+                    for (int k = 0; k < 16; k++) t.addNote(10, o + k, 1, steps);
+                    t.addNote(9, o + 4, 1, steps);
+                    t.addNote(9, o + 12, 1, steps);
+                    t.addNote(12, o + 3, 1, steps);
+                    t.addNote(12, o + 10, 1, steps);
+                    t.addNote(12, o + 11, 1, steps);
+                    if (b % 4 == 0) t.addNote(6, o, 1, steps);
+                }
+            }
+            return;
+        }
+        boolean bassType = t.type == Song.BASS;
+        for (int b = 0; b < s.bars; b++) {
+            int deg = degs[b];
+            int[] chord = new int[3];
+            for (int k = 0; k < 3; k++) chord[k] = key + scale[(deg + 2 * k) % 7];
+            // 화음 배치: 근음을 솔3~파#4 사이에 두고 위로 3음·5음
+            int base = bassType ? 36 : 55;
+            int root = base + (((chord[0] - base) % 12) + 12) % 12;
+            int[] v = new int[3];
+            v[0] = root;
+            for (int k = 1; k < 3; k++) {
+                int pc = ((chord[k] % 12) + 12) % 12;
+                int p = root;
+                while (p % 12 != pc) p++;
+                v[k] = p;
+            }
+            int o = b * 16;
+            switch (t.fill) {
+                case Song.FILL_PAD:
+                    for (int p : v) t.addNote(t.rowOfPitch(p), o, 16, steps);
+                    if (!bassType) t.addNote(t.rowOfPitch(root - 12), o, 16, steps);
+                    break;
+                case Song.FILL_RHYTHM: {
+                    int[] hits = {0, 3, 6, 8, 11, 14};
+                    int[] lens = {3, 3, 2, 3, 3, 2};
+                    for (int h = 0; h < hits.length; h++)
+                        for (int p : v) t.addNote(t.rowOfPitch(p), o + hits[h], lens[h], steps);
+                    break;
+                }
+                case Song.FILL_ARP: {
+                    int[] seq = {v[0], v[1], v[2], v[0] + 12, v[2], v[1], v[0], v[1]};
+                    for (int k = 0; k < 8; k++) t.addNote(t.rowOfPitch(seq[k]), o + k * 2, 2, steps);
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
     }
 
     private static final String[] CHORD_ROOTS = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};

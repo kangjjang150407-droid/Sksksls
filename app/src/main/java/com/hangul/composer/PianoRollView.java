@@ -18,7 +18,10 @@ public class PianoRollView extends View {
         void onEdited();
     }
 
-    public static final int[] TRACK_COLORS = {0xFF8E6BFF, 0xFF3DD6B5, 0xFFFF8A5C};
+    public static final int[] TRACK_COLORS = {0xFF8E6BFF, 0xFF3DD6B5, 0xFFFF8A5C,
+            0xFF5CA8FF, 0xFFFF5C9E, 0xFFB5E34A, 0xFFFFC94A, 0xFF4AE3E3, 0xFFC77DFF, 0xFFFF7A5C};
+
+    public static int colorOf(int track) { return TRACK_COLORS[track % TRACK_COLORS.length]; }
 
     private Song song;
     private int trackIdx = 0;
@@ -80,25 +83,33 @@ public class PianoRollView extends View {
 
     private void updateCellSize() {
         cellW = 34 * dp * zoom;
-        cellH = (trackIdx == Song.DRUM ? 46 : 30) * dp;
+        boolean drum = song != null && trackIdx < song.tracks.length && song.tracks[trackIdx].type == Song.DRUM;
+        cellH = (drum ? 40 : 30) * dp;
     }
 
     public void setListener(Listener l) { listener = l; }
 
-    public void setSong(Song s) { song = s; clampOffsets(); invalidate(); }
+    public void setSong(Song s) {
+        song = s;
+        if (trackIdx >= s.tracks.length) trackIdx = 0;
+        updateCellSize();
+        clampOffsets();
+        invalidate();
+    }
 
     public void setTrack(int t) {
-        trackIdx = t;
+        trackIdx = Math.max(0, Math.min(t, song.tracks.length - 1));
+        t = trackIdx;
         updateCellSize();
         Song.Track tr = song.tracks[t];
         // 가운데 음역이 보이도록
-        if (t == Song.DRUM) offY = 0;
+        if (tr.type == Song.DRUM) offY = 0;
         else {
             // 음표가 있으면 음표들이 있는 높이로, 없으면 기본 음역으로
             long sum = 0; int cnt = 0;
             for (int r = 0; r < tr.rows; r++)
                 for (int s = 0; s < song.steps(); s++) if (tr.len[r][s] > 0) { sum += r; cnt++; }
-            float centerRow = cnt > 0 ? sum / (float) cnt : tr.rowOfPitch(tr.type == Song.MELODY ? 72 : 40);
+            float centerRow = cnt > 0 ? sum / (float) cnt : tr.rowOfPitch(tr.type == Song.BASS ? 40 : 67);
             offY = (centerRow + 0.5f) * cellH - (getHeight() - headerH) / 2f;
         }
         clampOffsets();
@@ -183,7 +194,7 @@ public class PianoRollView extends View {
         int w = getWidth(), h = getHeight();
         Song.Track t = song.tracks[trackIdx];
         int steps = song.steps();
-        int color = TRACK_COLORS[trackIdx];
+        int color = colorOf(trackIdx);
 
         c.drawColor(0xFF1B1B29);
 
@@ -229,7 +240,7 @@ public class PianoRollView extends View {
         }
         // 가사: 멜로디 음표마다 한 음절
         java.util.Map<Long, String> lyricAt = null;
-        if (t.type == Song.MELODY && song.lyrics != null && !song.lyrics.isEmpty()) {
+        if (trackIdx == Song.MELODY && song.lyrics != null && !song.lyrics.isEmpty()) {
             lyricAt = new java.util.HashMap<>();
             java.util.List<String> syl = VocalSynth.splitLyrics(song.lyrics);
             java.util.List<int[]> vn = VocalSynth.vocalNotes(song);
@@ -323,6 +334,8 @@ public class PianoRollView extends View {
         c.drawRect(0, 0, keyW, headerH, p);
         p.setColor(color);
         p.setTextSize(11 * dp);
-        c.drawText(Song.TRACK_NAMES[trackIdx], 6 * dp, headerH - 8 * dp, p);
+        String tn = t.name;
+        if (p.measureText(tn) > keyW - 8 * dp) tn = tn.substring(0, Math.min(tn.length(), 3)) + "…";
+        c.drawText(tn, 6 * dp, headerH - 8 * dp, p);
     }
 }

@@ -20,8 +20,11 @@ public class FileExport {
         return b;
     }
 
-    private static final int[] GM_PROGRAM = {0, 81, 16, 25, 10, 48, 80, 73};
-    private static final int[] GM_DRUM = {36, 38, 39, 42, 46, 45};
+    /** 앱 악기 → General MIDI 프로그램 번호 */
+    private static final int[] GM_PROGRAM = {0, 81, 16, 25, 10, 48, 80, 73,
+            4, 6, 10, 12, 13, 46, 29, 40, 42, 56, 65, 71, 21, 88, 81, 52, 107, 77, 110, 79, 108, 38, 32};
+    /** 드럼 줄 → GM 드럼 음 (장구·북은 비슷한 타악기로) */
+    private static final int[] GM_DRUM = {36, 38, 39, 42, 46, 45, 49, 51, 37, 54, 70, 56, 63, 64, 60, 41};
 
     public static byte[] midi(Song song) {
         final int tpq = 96, tps = tpq / 4;
@@ -41,11 +44,20 @@ public class FileExport {
 
         for (int ti = 0; ti < song.tracks.length; ti++) {
             Song.Track t = song.tracks[ti];
-            int ch = t.type == Song.DRUM ? 9 : ti;
+            // 드럼은 10번 채널(9), 나머지는 순서대로 (9번은 건너뜀)
+            int ch;
+            if (t.type == Song.DRUM) ch = 9;
+            else {
+                int n = 0;
+                for (int k = 0; k < ti; k++) if (song.tracks[k].type != Song.DRUM) n++;
+                ch = n >= 9 ? Math.min(15, n + 1) : n;
+            }
             ByteArrayOutputStream tb = new ByteArrayOutputStream();
-            metaName(tb, Song.TRACK_NAMES[ti]);
+            metaName(tb, t.name);
             if (t.type != Song.DRUM) {
-                int prog = t.type == Song.BASS ? (t.instrument == 3 ? 33 : 38) : GM_PROGRAM[t.instrument];
+                int prog = t.type == Song.BASS && (t.instrument == 1 || t.instrument == 3)
+                        ? (t.instrument == 3 ? 33 : 38)
+                        : GM_PROGRAM[Math.min(t.instrument, GM_PROGRAM.length - 1)];
                 vlq(tb, 0); tb.write(0xC0 | ch); tb.write(prog);
             }
             List<long[]> ev = new ArrayList<>(); // {tick, isOn(1)/off(0), note, vel}
@@ -54,7 +66,7 @@ public class FileExport {
                 for (int s = 0; s < song.steps(); s++) {
                     int l = t.len[r][s];
                     if (l <= 0) continue;
-                    int note = t.type == Song.DRUM ? GM_DRUM[r] : t.pitchOfRow(r);
+                    int note = t.type == Song.DRUM ? GM_DRUM[Math.min(r, GM_DRUM.length - 1)] : t.pitchOfRow(r);
                     l = Math.min(l, song.steps() - s);
                     ev.add(new long[]{(long) s * tps, 1, note, vel});
                     ev.add(new long[]{(long) (s + l) * tps - (t.type == Song.DRUM ? tps / 2 : 1), 0, note, 0});
