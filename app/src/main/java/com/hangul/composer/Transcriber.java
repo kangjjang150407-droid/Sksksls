@@ -14,13 +14,14 @@ public class Transcriber {
     private static final int WIN = 512;      // 32ms
     private static final int HOP = 320;      // 20ms
     private static final double HOP_SEC = HOP / (double) SR;
-    private static final int MIN_TAU = SR / 1100;  // 약 1100Hz
+    private static final int MIN_TAU = SR / 2000;  // 약 2000Hz (휘파람·높은 악기까지)
     private static final int MAX_TAU = SR / 65;    // 약 65Hz
 
     public static class Note {
         public double start, dur;
         public int midi;
-        Note(double s, double d, int m) { start = s; dur = d; midi = m; }
+        public double pitchF;   // 반올림 전 실제 음높이
+        Note(double s, double d, int m, double pf) { start = s; dur = d; midi = m; pitchF = pf; }
     }
 
     public static class Result {
@@ -29,6 +30,8 @@ public class Transcriber {
         public int key = 0;
         public boolean minor = false;
         public double seconds;
+        public double tuningCents;   // 감지된 전체 음정 어긋남 (보정됨)
+        public double songStartSec;  // 곡의 첫 스텝이 원본 오디오에서 몇 초인지
     }
 
     public interface Progress { void update(int percent); }
@@ -131,6 +134,19 @@ public class Transcriber {
             Arrays.sort(w, 0, n);
             sm[f] = w[n / 2];
         }
+        // 전체 음정 보정: 부르는 사람의 기준음이 평균율에서 어긋난 만큼(±50센트 이내) 빼 준다
+        double cs = 0, sn = 0, wsum = 0;
+        for (int f = 0; f < frames; f++) {
+            if (sm[f] < 0) continue;
+            double a = 2 * Math.PI * (sm[f] - Math.floor(sm[f]));
+            double w = rms[f];
+            cs += w * Math.cos(a); sn += w * Math.sin(a); wsum += w;
+        }
+        if (wsum > 0 && Math.hypot(cs, sn) / wsum > 0.25) {
+            double off = Math.atan2(sn, cs) / (2 * Math.PI); // -0.5 ~ 0.5 반음
+            res.tuningCents = off * 100;
+            for (int f = 0; f < frames; f++) if (sm[f] >= 0) sm[f] -= off;
+        }
         if (prog != null) prog.update(85);
 
         // ----- 음표 분할 -----
@@ -176,6 +192,35 @@ public class Transcriber {
                     pv.dur = nx.start - pv.start - 0.02; // 앞뒤 같은 음이면 이어 붙이도록
             }
         }
+        // 옥타브 오검출 바로잡기: 앞뒤 음과 동떨어졌는데 한 옥타브 옮기면 자연스럽게 이어지는 음
+        for (int i = 0; i < res.notes.size(); i++) {
+            Note n = res.notes.get(i);
+            int pvM = i > 0 ? res.notes.get(i - 1).midi : -1;
+            int nxM = i + 1 < res.notes.size() ? res.notes.get(i + 1).midi : -1;
+            if (pvM < 0 && nxM < 0) continue;
+            int ref = pvM < 0 ? nxM : nxM < 0 ? pvM : (pvM + nxM) / 2;
+            int dv = n.midi - ref;
+            if (Math.abs(dv) >= 9) {
+                int fixed = n.midi - 12 * (int) Math.round(dv / 12.0);
+                boolean okP = pvM < 0 || Math.abs(fixed - pvM) <= 7;
+                boolean okN = nxM < 0 || Math.abs(fixed - nxM) <= 7;
+                if (okP && okN && fixed != n.midi) {
+                    n.pitchF += fixed - n.midi;
+                    n.midi = fixed;
+                }
+            }
+        }
+        // 음을 미끄러지듯 옮길 때 생기는 짧은 경과음(글라이드)은 바로 붙은 이웃 음에 합치기
+        for (int i = res.notes.size() - 1; i >= 0; i--) {
+            Note n = res.notes.get(i);
+            if (n.dur >= 0.11 || res.notes.size() < 2) continue;
+            Note nx = i + 1 < res.notes.size() ? res.notes.get(i + 1) : null;
+            Note pv = i > 0 ? res.notes.get(i - 1) : null;
+            boolean toNext = nx != null && nx.start - (n.start + n.dur) < 0.03 && Math.abs(nx.midi - n.midi) <= 3;
+            boolean toPrev = pv != null && n.start - (pv.start + pv.dur) < 0.03 && Math.abs(pv.midi - n.midi) <= 3;
+            if (toNext) { nx.dur += nx.start - n.start; nx.start = n.start; res.notes.remove(i); }
+            else if (toPrev) { pv.dur = n.start + n.dur - pv.start; res.notes.remove(i); }
+        }
         // 같은 음이 한 프레임 정도 끊긴 것(검출 누락)은 합치기. 틈이 0인 것은 '다시 치기'라 유지
         for (int i = res.notes.size() - 1; i > 0; i--) {
             Note a = res.notes.get(i - 1), b = res.notes.get(i);
@@ -194,7 +239,8 @@ public class Transcriber {
 
     private static void closeNote(Result res, List<Double> cur, int start, int end) {
         if (start < 0 || end - start < 3 || cur.isEmpty()) return;
-        res.notes.add(new Note(start * HOP_SEC, (end - start) * HOP_SEC, (int) Math.round(median(cur))));
+        double med = median(cur);
+        res.notes.add(new Note(start * HOP_SEC, (end - start) * HOP_SEC, (int) Math.round(med), med));
     }
 
     private static double median(List<Double> v) {
@@ -279,6 +325,29 @@ public class Transcriber {
      * 멜로디 음역(도4~도6)에 맞게 옥타브를 옮기고 16분음표 격자에 맞춘다.
      */
     public static int applyToSong(Song s, Result r, int bpm, boolean accompany) {
+        return applyToSong(s, r, bpm, accompany, false);
+    }
+
+    private static final int[] MAJOR_SC = {0, 2, 4, 5, 7, 9, 11};
+    private static final int[] MINOR_SC = {0, 2, 3, 5, 7, 8, 10, 11}; // 이끔음(시) 포함
+
+    /** 음계 밖 음을 실제 음높이에 더 가까운 음계 음으로 옮김 */
+    static int snap(int midi, double pf, int key, boolean minor) {
+        int[] sc = minor ? MINOR_SC : MAJOR_SC;
+        if (inScale(midi, key, sc)) return midi;
+        int up = midi + 1, down = midi - 1;
+        boolean u = inScale(up, key, sc), d = inScale(down, key, sc);
+        if (u && d) return (pf >= midi) ? up : down;
+        return u ? up : d ? down : midi;
+    }
+
+    private static boolean inScale(int midi, int key, int[] sc) {
+        int rel = ((midi - key) % 12 + 12) % 12;
+        for (int v : sc) if (v == rel) return true;
+        return false;
+    }
+
+    public static int applyToSong(Song s, Result r, int bpm, boolean accompany, boolean snapScale) {
         for (Song.Track t : s.tracks) t.clear();
         s.bpm = bpm;
         Song.Track m = s.tracks[Song.MELODY];
@@ -299,10 +368,14 @@ public class Transcriber {
         while (phase > first + stepSec * 0.5) phase -= beatSec;
         int firstStep = (int) Math.round((first - phase) / stepSec);
         int barShift = (firstStep / 16) * 16;
+        r.songStartSec = phase + barShift * stepSec;
 
         // 옥타브 맞추기: 음높이 중앙값이 멜로디 음역 가운데(솔4~레5)로
         int[] ps = new int[r.notes.size()];
-        for (int i = 0; i < ps.length; i++) ps[i] = r.notes.get(i).midi;
+        for (int i = 0; i < ps.length; i++) {
+            Note n = r.notes.get(i);
+            ps[i] = snapScale ? snap(n.midi, n.pitchF, r.key, r.minor) : n.midi;
+        }
         int[] sorted = ps.clone();
         Arrays.sort(sorted);
         int med = sorted[sorted.length / 2];
@@ -320,13 +393,14 @@ public class Transcriber {
 
         int maxStep = Song.MAX_STEPS;
         int lastEnd = 0, count = 0;
-        for (Note n : r.notes) {
+        for (int ni = 0; ni < r.notes.size(); ni++) {
+            Note n = r.notes.get(ni);
             int st = (int) Math.round((n.start - phase) / stepSec) - barShift;
             int en = (int) Math.round((n.start + n.dur - phase) / stepSec) - barShift;
             if (st < 0) st = 0;
             if (en <= st) en = st + 1;
             if (st >= maxStep) break;
-            int p = n.midi + shift;
+            int p = ps[ni] + shift;
             while (p < lo) p += 12;
             while (p > hi) p -= 12;
             int row = m.rowOfPitch(p);

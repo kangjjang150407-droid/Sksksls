@@ -361,7 +361,8 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
     private void showMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
         String[] items = {"새 곡", "저장하기", "불러오기", "곡 이름 바꾸기", "자동작곡 (단조)",
-                "WAV로 내보내기", "MIDI로 내보내기", "모든 트랙 지우기", "사용법", "🎤 오디오로 작곡하기"};
+                "WAV로 내보내기", "MIDI로 내보내기", "모든 트랙 지우기", "사용법", "🎤 오디오로 작곡하기",
+                engine.isReferenceOn() ? "🔈 원본 오디오 같이 듣기: 끄기" : "🔈 원본 오디오 같이 듣기: 켜기"};
         for (int i = 0; i < items.length; i++) pm.getMenu().add(0, i, i, items[i]);
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
@@ -378,6 +379,11 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                 }); break;
                 case 8: showHelp(); break;
                 case 9: pickAudio(); break;
+                case 10:
+                    if (!engine.hasReference()) { toast("먼저 🎤 오디오로 작곡을 해 주세요."); break; }
+                    engine.setReferenceOn(!engine.isReferenceOn());
+                    toast(engine.isReferenceOn() ? "원본 오디오를 같이 재생해요 (비교용)" : "원본 오디오 끄기");
+                    break;
             }
             return true;
         });
@@ -399,6 +405,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
 
     private void newSong() {
         engine.stop();
+        engine.setReferenceOn(false);
         updatePlayButton();
         song = new Song();
         refreshAll();
@@ -412,6 +419,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
     }
 
     private void doAutoCompose(boolean minor) {
+        engine.setReferenceOn(false);
         String info = AutoComposer.compose(song, new Random(), minor);
         refreshAll();
         Toast.makeText(this, "🎶 " + info, Toast.LENGTH_LONG).show();
@@ -450,7 +458,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                         + "• 왼쪽 건반을 누르면 그 음을 미리 들을 수 있어요.\n"
                         + "• 손가락으로 끌어서 이동, 두 손가락으로 확대/축소합니다.\n"
                         + "• 🎲 자동작곡: 코드 진행에 맞춰 곡을 자동으로 만들어 줍니다.\n"
-                        + "• 🎤 오디오로 작곡: 노래·허밍·악기 연주 파일을 고르면 그 음을 찾아 멜로디로 옮기고, 반주도 붙여 줍니다.\n"
+                        + "• 🎤 오디오로 작곡: 노래·허밍·악기 연주 파일을 고르면 그 음을 찾아 멜로디로 옮기고, 반주도 붙여 줍니다. 원본과 같이 들으며 비교할 수 있어요.\n"
                         + "• ☰ 메뉴에서 저장/불러오기, WAV·MIDI 내보내기를 할 수 있어요.\n"
                         + "• 한 칸 = 16분음표, 굵은 세로줄 = 마디 구분입니다.\n\n"
                         + "광고·결제 없이 완전 무료이며, 인터넷 없이 동작합니다.")
@@ -524,6 +532,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                                         engine.stop();
                                         updatePlayButton();
                                         song = readSong(f);
+                                        engine.setReferenceOn(false);
                                         refreshAll();
                                         toast("불러왔어요: " + song.name);
                                     } catch (Exception ex) { toast("불러오기 실패"); }
@@ -603,6 +612,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
 
     private static final int REQ_AUDIO = 41;
     private static final int MAX_AUDIO_SEC = 90;
+    private float[] lastAudio;
 
     private void pickAudio() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -664,6 +674,7 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                         handler.post(() -> bar.setProgress(5 + pc * 95 / 100)));
                 handler.post(() -> {
                     dlg.dismiss();
+                    lastAudio = x;
                     showTranscribeResult(r, name, d.truncated);
                 });
             } catch (Throwable e) {
@@ -694,6 +705,9 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         info.setText("찾은 음표: " + r.notes.size() + "개\n"
                 + "추정 조성: " + AutoComposer.keyName(r.key, r.minor) + "\n"
                 + String.format(java.util.Locale.KOREA, "길이: %.1f초", r.seconds)
+                + (Math.abs(r.tuningCents) >= 10 ? String.format(java.util.Locale.KOREA,
+                    "\n음정 보정: %+.0f센트 (전체적으로 %s 불러서 맞췄어요)", -r.tuningCents,
+                    r.tuningCents < 0 ? "조금 낮게" : "조금 높게") : "")
                 + (truncated ? "\n(앞부분 " + MAX_AUDIO_SEC + "초만 분석했어요)" : ""));
         box.addView(info);
         TextView bl = new TextView(this);
@@ -708,6 +722,14 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
         acc.setText("멜로디에 맞는 베이스·드럼 반주 자동 생성");
         acc.setChecked(true);
         box.addView(acc);
+        final android.widget.CheckBox snapBox = new android.widget.CheckBox(this);
+        snapBox.setText("음계에 맞춰 다듬기 (음정이 불안한 노래용)");
+        snapBox.setChecked(false);
+        box.addView(snapBox);
+        final android.widget.CheckBox refBox = new android.widget.CheckBox(this);
+        refBox.setText("원본 오디오도 같이 듣기 (음 비교용)");
+        refBox.setChecked(true);
+        box.addView(refBox);
         new AlertDialog.Builder(this).setTitle("🎶 분석 완료").setView(box)
                 .setPositiveButton("이 음으로 작곡하기", (dd, w) -> {
                     int bpm = (int) r.bpm;
@@ -715,13 +737,16 @@ public class MainActivity extends Activity implements PianoRollView.Listener {
                     bpm = Math.max(40, Math.min(240, bpm));
                     Song ns = new Song();
                     ns.name = name;
-                    int count = Transcriber.applyToSong(ns, r, bpm, false);
+                    int count = Transcriber.applyToSong(ns, r, bpm, false, snapBox.isChecked());
+                    engine.setReference(lastAudio, r.songStartSec);
+                    engine.setReferenceOn(refBox.isChecked());
                     String chords = acc.isChecked() ? AutoComposer.accompany(ns, r.key, r.minor) : null;
                     song = ns;
                     curTrack = Song.MELODY;
                     refreshAll();
                     String t = "멜로디 " + count + "음 · " + ns.bars + "마디";
                     if (chords != null) t += "\n코드: " + chords;
+                    if (refBox.isChecked()) t += "\n원본과 같이 재생 중 · ☰ 메뉴에서 끌 수 있어요";
                     Toast.makeText(this, "🎶 " + t, Toast.LENGTH_LONG).show();
                     engine.play();
                     updatePlayButton();

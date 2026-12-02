@@ -71,6 +71,14 @@ public class AudioDecoder {
                     if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEnc = of.getInteger(MediaFormat.KEY_PCM_ENCODING);
                     maxFrames = (long) sr * maxSeconds;
                 } else if (ob >= 0) {
+                    // 버퍼마다 실제 출력 형식을 다시 확인 (일부 기기는 형식 변경 알림 없이 바뀜)
+                    try {
+                        MediaFormat of = codec.getOutputFormat(ob);
+                        if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sr = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                        if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) ch = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                        if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEnc = of.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                        maxFrames = (long) sr * maxSeconds;
+                    } catch (Exception ignored) { }
                     ByteBuffer buf = codec.getOutputBuffer(ob);
                     if (buf != null && info.size > 0) {
                         buf.position(info.offset);

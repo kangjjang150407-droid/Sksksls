@@ -25,7 +25,19 @@ public class AudioEngine implements Runnable {
     private final int[] markStep = new int[512];
     private int markHead = 0;
 
+    // 원본 오디오 비교 재생 (16kHz 모노)
+    private volatile float[] refAudio;
+    private volatile double refStartSec;
+    private volatile boolean refOn;
+    private volatile float refGain = 0.7f;
+    private double songPos; // 곡 첫 스텝 이후 지난 샘플 수 (44.1kHz)
+
     public AudioEngine(Song song) { this.song = song; }
+
+    public void setReference(float[] audio16k, double startSec) { refAudio = audio16k; refStartSec = startSec; }
+    public boolean hasReference() { return refAudio != null; }
+    public void setReferenceOn(boolean on) { refOn = on; }
+    public boolean isReferenceOn() { return refOn && refAudio != null; }
 
     public void setSong(Song s) { song = s; }
 
@@ -111,6 +123,7 @@ public class AudioEngine implements Runnable {
                 }
                 if (playing && samplesToNext <= 0) {
                     if (curStep >= s.steps()) curStep = 0;
+                    if (curStep == 0) songPos = 0;
                     synth.triggerStep(s, curStep);
                     synchronized (markFrame) {
                         markFrame[markHead] = framesWritten + pos;
@@ -123,7 +136,20 @@ public class AudioEngine implements Runnable {
                 int n = CHUNK - pos;
                 if (playing) n = (int) Math.max(1, Math.min(n, Math.ceil(samplesToNext)));
                 synth.render(mix, pos, n);
-                if (playing) samplesToNext -= n;
+                float[] ref = refAudio;
+                if (playing && refOn && ref != null) {
+                    double ratio = Transcriber.SR / (double) Synth.SR;
+                    double base = refStartSec * Transcriber.SR;
+                    for (int k = 0; k < n; k++) {
+                        double rp = base + (songPos + k) * ratio;
+                        int i0 = (int) rp;
+                        if (i0 >= 0 && i0 + 1 < ref.length) {
+                            double fr = rp - i0;
+                            mix[pos + k] += (float) ((ref[i0] * (1 - fr) + ref[i0 + 1] * fr) * refGain);
+                        }
+                    }
+                }
+                if (playing) { samplesToNext -= n; songPos += n; }
                 pos += n;
             }
             for (int i = 0; i < CHUNK; i++) pcm[i] = Synth.toPcm(mix[i]);

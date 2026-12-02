@@ -93,7 +93,14 @@ public class PianoRollView extends View {
         Song.Track tr = song.tracks[t];
         // 가운데 음역이 보이도록
         if (t == Song.DRUM) offY = 0;
-        else offY = tr.rowOfPitch(tr.type == Song.MELODY ? 74 : 40) * cellH - (getHeight() - headerH) / 2f;
+        else {
+            // 음표가 있으면 음표들이 있는 높이로, 없으면 기본 음역으로
+            long sum = 0; int cnt = 0;
+            for (int r = 0; r < tr.rows; r++)
+                for (int s = 0; s < song.steps(); s++) if (tr.len[r][s] > 0) { sum += r; cnt++; }
+            float centerRow = cnt > 0 ? sum / (float) cnt : tr.rowOfPitch(tr.type == Song.MELODY ? 72 : 40);
+            offY = (centerRow + 0.5f) * cellH - (getHeight() - headerH) / 2f;
+        }
         clampOffsets();
         invalidate();
     }

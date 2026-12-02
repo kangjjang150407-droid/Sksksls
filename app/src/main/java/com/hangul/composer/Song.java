@@ -22,7 +22,7 @@ public class Song {
 
     public Song() {
         tracks = new Track[]{
-                new Track(MELODY, 25, 60, 0),   // 도4 ~ 도6
+                new Track(MELODY, 61, 36, 0),   // 도2 ~ 도7 (남녀 목소리 음역 모두)
                 new Track(BASS, 25, 28, 1),     // 미1 ~ 미3
                 new Track(DRUM, 6, 0, 0)
         };
@@ -93,6 +93,7 @@ public class Song {
 
     public JSONObject toJson() throws Exception {
         JSONObject o = new JSONObject();
+        o.put("v", 2);
         o.put("name", name);
         o.put("bpm", bpm);
         o.put("bars", bars);
@@ -122,6 +123,7 @@ public class Song {
         s.name = o.optString("name", "새 노래");
         s.bpm = clamp(o.optInt("bpm", 110), 40, 240);
         s.bars = clamp(o.optInt("bars", 4), 1, MAX_BARS);
+        int ver = o.optInt("v", 1);
         JSONArray ts = o.optJSONArray("tracks");
         if (ts != null) {
             for (int i = 0; i < Math.min(ts.length(), s.tracks.length); i++) {
@@ -135,6 +137,7 @@ public class Song {
                 for (int k = 0; k < notes.length(); k++) {
                     JSONArray n = notes.getJSONArray(k);
                     int r = n.getInt(0), st = n.getInt(1), l = n.getInt(2);
+                    if (ver < 2 && i == MELODY) r = t.rowOfPitch(60 + 24 - r); // v1: 멜로디 도4~도6, 25줄
                     if (r >= 0 && r < t.rows && st >= 0 && st < MAX_STEPS && l > 0)
                         t.len[r][st] = Math.min(l, MAX_STEPS - st);
                 }

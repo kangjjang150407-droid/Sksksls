@@ -41,9 +41,9 @@ public class AutoComposer {
 
         // ----- 멜로디 -----
         Song.Track m = s.tracks[Song.MELODY];
-        int lo = m.baseNote, hi = m.baseNote + m.rows - 1;
+        int lo = 60, hi = 84; // 자동작곡 멜로디 음역: 도4 ~ 도6
         // 음계 음 목록
-        int[] pool = new int[32];
+        int[] pool = new int[64];
         int pc = 0;
         for (int pitch = lo; pitch <= hi; pitch++) {
             int rel = ((pitch - key) % 12 + 12) % 12;
