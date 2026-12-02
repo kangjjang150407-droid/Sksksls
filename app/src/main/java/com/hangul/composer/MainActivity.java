@@ -1,0 +1,596 @@
+package com.hangul.composer;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Random;
+
+public class MainActivity extends Activity implements PianoRollView.Listener {
+
+    private static final int BG = 0xFF14141F;
+    private static final int PANEL = 0xFF23233A;
+    private static final int ACCENT = 0xFF7C5CFF;
+    private static final int[] LEN_VALUES = {1, 2, 3, 4, 6, 8, 16};
+    private static final String[] LEN_NAMES =
+            {"16분음표", "8분음표", "점8분음표", "4분음표", "점4분음표", "2분음표", "온음표"};
+
+    private Song song = new Song();
+    private AudioEngine engine;
+    private PianoRollView roll;
+    private TextView playBtn, bpmText, barsText, titleText, muteBtn;
+    private TextView[] trackTabs = new TextView[3];
+    private Spinner instSpinner, lenSpinner;
+    private SeekBar volBar;
+    private LinearLayout instBox;
+    private int curTrack = 0;
+    private boolean suppressUi = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private float dp;
+
+    private final Runnable ticker = new Runnable() {
+        @Override public void run() {
+            roll.setPlayStep(engine.currentStep());
+            handler.postDelayed(this, 30);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        dp = getResources().getDisplayMetrics().density;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        loadAutosave();
+        engine = new AudioEngine(song);
+        buildUi();
+        refreshAll();
+        if (getSharedPreferences("app", MODE_PRIVATE).getBoolean("firstRun", true)) {
+            getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("firstRun", false).apply();
+            handler.postDelayed(this::showHelp, 400);
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        engine.start();
+        handler.post(ticker);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(ticker);
+        engine.stop();
+        engine.stopEngine();
+        updatePlayButton();
+        autosave();
+    }
+
+    // ================= UI 구성 =================
+
+    private int px(float v) { return Math.round(v * dp); }
+
+    private TextView button(String text, int bg, View.OnClickListener l) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(14);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(px(12), px(8), px(12), px(8));
+        t.setBackground(round(bg));
+        t.setOnClickListener(l);
+        return t;
+    }
+
+    private GradientDrawable round(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(px(10));
+        return g;
+    }
+
+    private LinearLayout.LayoutParams lp(int w, int h, float weight, int margin) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h, weight);
+        p.setMargins(px(margin), px(margin), px(margin), px(margin));
+        return p;
+    }
+
+    private TextView label(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextColor(0xFFB8B8D8);
+        t.setTextSize(12);
+        t.setPadding(px(6), 0, px(4), 0);
+        return t;
+    }
+
+    private void buildUi() {
+        int WC = ViewGroup.LayoutParams.WRAP_CONTENT, MP = ViewGroup.LayoutParams.MATCH_PARENT;
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+
+        // ---- 상단 바 ----
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(px(8), px(6), px(6), px(2));
+        titleText = new TextView(this);
+        titleText.setTextColor(Color.WHITE);
+        titleText.setTextSize(18);
+        titleText.setTypeface(Typeface.DEFAULT_BOLD);
+        titleText.setSingleLine(true);
+        titleText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleText.setOnClickListener(v -> renameDialog());
+        top.addView(titleText, new LinearLayout.LayoutParams(0, WC, 1));
+        playBtn = button("▶ 재생", 0xFF2FB36E, v -> togglePlay());
+        top.addView(playBtn, lp(WC, WC, 0, 3));
+        TextView auto = button("🎲 자동작곡", ACCENT, v -> autoCompose());
+        top.addView(auto, lp(WC, WC, 0, 3));
+        TextView menu = button("☰", PANEL, this::showMenu);
+        top.addView(menu, lp(WC, WC, 0, 3));
+        root.addView(top);
+
+        // ---- 템포 / 마디 ----
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setGravity(Gravity.CENTER_VERTICAL);
+        row2.setPadding(px(6), 0, px(6), 0);
+        row2.addView(button("−", PANEL, v -> changeBpm(-5)), lp(px(44), WC, 0, 3));
+        bpmText = new TextView(this);
+        bpmText.setTextColor(Color.WHITE);
+        bpmText.setGravity(Gravity.CENTER);
+        bpmText.setTextSize(14);
+        bpmText.setOnClickListener(v -> bpmDialog());
+        row2.addView(bpmText, new LinearLayout.LayoutParams(px(92), WC));
+        row2.addView(button("+", PANEL, v -> changeBpm(5)), lp(px(44), WC, 0, 3));
+        View sp = new View(this);
+        row2.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
+        row2.addView(button("−", PANEL, v -> changeBars(-1)), lp(px(44), WC, 0, 3));
+        barsText = new TextView(this);
+        barsText.setTextColor(Color.WHITE);
+        barsText.setGravity(Gravity.CENTER);
+        barsText.setTextSize(14);
+        row2.addView(barsText, new LinearLayout.LayoutParams(px(64), WC));
+        row2.addView(button("+", PANEL, v -> changeBars(1)), lp(px(44), WC, 0, 3));
+        root.addView(row2);
+
+        // ---- 트랙 탭 ----
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setPadding(px(6), px(2), px(6), 0);
+        for (int i = 0; i < 3; i++) {
+            final int ti = i;
+            trackTabs[i] = button(Song.TRACK_NAMES[i], PANEL, v -> selectTrack(ti));
+            tabs.addView(trackTabs[i], lp(0, WC, 1, 3));
+        }
+        root.addView(tabs);
+
+        // ---- 트랙 옵션 ----
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout opts = new LinearLayout(this);
+        opts.setGravity(Gravity.CENTER_VERTICAL);
+        opts.setPadding(px(6), 0, px(6), px(4));
+
+        instBox = new LinearLayout(this);
+        instBox.setGravity(Gravity.CENTER_VERTICAL);
+        instBox.addView(label("악기"));
+        instSpinner = new Spinner(this);
+        instSpinner.setAdapter(adapter(Synth.INSTRUMENTS));
+        instSpinner.setOnItemSelectedListener(new SimpleSelect(pos -> {
+            if (suppressUi || song.tracks[curTrack].instrument == pos) return;
+            song.tracks[curTrack].instrument = pos;
+            onPreview(curTrack, song.tracks[curTrack].rowOfPitch(curTrack == Song.MELODY ? 72 : 40));
+        }));
+        instBox.addView(instSpinner);
+        opts.addView(instBox);
+
+        opts.addView(label("음 길이"));
+        lenSpinner = new Spinner(this);
+        lenSpinner.setAdapter(adapter(LEN_NAMES));
+        lenSpinner.setSelection(1);
+        lenSpinner.setOnItemSelectedListener(new SimpleSelect(pos -> roll.setNoteLen(LEN_VALUES[pos])));
+        opts.addView(lenSpinner);
+
+        opts.addView(label("볼륨"));
+        volBar = new SeekBar(this);
+        volBar.setMax(100);
+        volBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int v, boolean user) {
+                if (user) song.tracks[curTrack].volume = v / 100f;
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        opts.addView(volBar, new LinearLayout.LayoutParams(px(120), WC));
+        muteBtn = button("🔊", PANEL, v -> {
+            Song.Track t = song.tracks[curTrack];
+            t.muted = !t.muted;
+            refreshTrackUi();
+        });
+        opts.addView(muteBtn, lp(WC, WC, 0, 3));
+        opts.addView(button("지우기", 0xFF7A2E3A, v -> confirmClearTrack()), lp(WC, WC, 0, 3));
+        hs.addView(opts);
+        root.addView(hs);
+
+        // ---- 피아노 롤 ----
+        roll = new PianoRollView(this);
+        roll.setSong(song);
+        roll.setListener(this);
+        roll.setNoteLen(LEN_VALUES[1]);
+        root.addView(roll, new LinearLayout.LayoutParams(MP, 0, 1));
+
+        TextView hint = new TextView(this);
+        hint.setText("칸 탭: 음표 추가/삭제 · 왼쪽 건반 탭: 미리듣기 · 드래그: 이동 · 두 손가락: 확대");
+        hint.setTextColor(0xFF8080A0);
+        hint.setTextSize(11);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(px(4), px(4), px(4), px(6));
+        root.addView(hint);
+
+        setContentView(root);
+    }
+
+    private ArrayAdapter<String> adapter(String[] items) {
+        ArrayAdapter<String> a = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        return a;
+    }
+
+    interface IntCb { void call(int v); }
+
+    static class SimpleSelect implements AdapterView.OnItemSelectedListener {
+        final IntCb cb;
+        SimpleSelect(IntCb cb) { this.cb = cb; }
+        @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { cb.call(pos); }
+        @Override public void onNothingSelected(AdapterView<?> p) { }
+    }
+
+    // ================= 상태 갱신 =================
+
+    private void refreshAll() {
+        titleText.setText("🎵 " + song.name);
+        bpmText.setText("BPM " + song.bpm);
+        barsText.setText(song.bars + "마디");
+        roll.setSong(song);
+        engine.setSong(song);
+        selectTrack(curTrack);
+    }
+
+    private void selectTrack(int t) {
+        curTrack = t;
+        for (int i = 0; i < 3; i++)
+            trackTabs[i].setBackground(round(i == t ? PianoRollView.TRACK_COLORS[i] : PANEL));
+        roll.setTrack(t);
+        refreshTrackUi();
+    }
+
+    private void refreshTrackUi() {
+        Song.Track tr = song.tracks[curTrack];
+        suppressUi = true;
+        instBox.setVisibility(tr.type == Song.DRUM ? View.GONE : View.VISIBLE);
+        instSpinner.setSelection(tr.instrument);
+        volBar.setProgress(Math.round(tr.volume * 100));
+        muteBtn.setText(tr.muted ? "🔇 음소거" : "🔊");
+        lenSpinner.setEnabled(tr.type != Song.DRUM);
+        handler.post(() -> suppressUi = false);
+    }
+
+    private void togglePlay() {
+        if (engine.isPlaying()) engine.stop(); else engine.play();
+        updatePlayButton();
+    }
+
+    private void updatePlayButton() {
+        boolean p = engine != null && engine.isPlaying();
+        playBtn.setText(p ? "■ 정지" : "▶ 재생");
+        playBtn.setBackground(round(p ? 0xFFD9484F : 0xFF2FB36E));
+        if (!p) roll.setPlayStep(-1);
+    }
+
+    private void changeBpm(int d) {
+        song.bpm = Math.max(40, Math.min(240, song.bpm + d));
+        bpmText.setText("BPM " + song.bpm);
+    }
+
+    private void changeBars(int d) {
+        int nb = Math.max(1, Math.min(Song.MAX_BARS, song.bars + d));
+        if (nb == song.bars) return;
+        if (nb < song.bars) {
+            // 잘리는 음표 정리
+            int limit = nb * Song.STEPS_PER_BAR;
+            for (Song.Track t : song.tracks)
+                for (int r = 0; r < t.rows; r++)
+                    for (int s = 0; s < Song.MAX_STEPS; s++) {
+                        if (s >= limit) t.len[r][s] = 0;
+                        else if (t.len[r][s] > 0 && s + t.len[r][s] > limit) t.len[r][s] = limit - s;
+                    }
+        }
+        song.bars = nb;
+        barsText.setText(song.bars + "마디");
+        roll.setSong(song);
+    }
+
+    @Override public void onPreview(int track, int row) {
+        Song.Track t = song.tracks[track];
+        if (t.type == Song.DRUM) engine.preview(Synth.makeDrum(row, t.volume));
+        else engine.preview(Synth.makeNote(t.instrument, t.pitchOfRow(row), Synth.SR * 3 / 10,
+                t.volume * (t.type == Song.BASS ? 0.32f : 0.24f)));
+    }
+
+    @Override public void onEdited() { }
+
+    // ================= 메뉴 =================
+
+    private void showMenu(View anchor) {
+        PopupMenu pm = new PopupMenu(this, anchor);
+        String[] items = {"새 곡", "저장하기", "불러오기", "곡 이름 바꾸기", "자동작곡 (단조)",
+                "WAV로 내보내기", "MIDI로 내보내기", "모든 트랙 지우기", "사용법"};
+        for (int i = 0; i < items.length; i++) pm.getMenu().add(0, i, i, items[i]);
+        pm.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case 0: confirm("새 곡을 만들까요?\n저장하지 않은 내용은 사라집니다.", this::newSong); break;
+                case 1: saveDialog(); break;
+                case 2: loadDialog(); break;
+                case 3: renameDialog(); break;
+                case 4: doAutoCompose(true); break;
+                case 5: exportWav(); break;
+                case 6: exportMidi(); break;
+                case 7: confirm("모든 트랙의 음표를 지울까요?", () -> {
+                    for (Song.Track t : song.tracks) t.clear();
+                    roll.invalidate();
+                }); break;
+                case 8: showHelp(); break;
+            }
+            return true;
+        });
+        pm.show();
+    }
+
+    private void confirm(String msg, Runnable ok) {
+        new AlertDialog.Builder(this).setMessage(msg)
+                .setPositiveButton("확인", (d, w) -> ok.run())
+                .setNegativeButton("취소", null).show();
+    }
+
+    private void confirmClearTrack() {
+        confirm(Song.TRACK_NAMES[curTrack] + " 트랙의 음표를 모두 지울까요?", () -> {
+            song.tracks[curTrack].clear();
+            roll.invalidate();
+        });
+    }
+
+    private void newSong() {
+        engine.stop();
+        updatePlayButton();
+        song = new Song();
+        refreshAll();
+    }
+
+    private void autoCompose() {
+        boolean empty = true;
+        for (Song.Track t : song.tracks) if (!t.isEmpty()) empty = false;
+        if (empty) doAutoCompose(false);
+        else confirm("지금 곡을 지우고 새로 자동작곡할까요?", () -> doAutoCompose(false));
+    }
+
+    private void doAutoCompose(boolean minor) {
+        String info = AutoComposer.compose(song, new Random(), minor);
+        refreshAll();
+        Toast.makeText(this, "🎶 " + info, Toast.LENGTH_LONG).show();
+        if (!engine.isPlaying()) { engine.play(); updatePlayButton(); }
+    }
+
+    private void bpmDialog() {
+        EditText e = new EditText(this);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER);
+        e.setText(String.valueOf(song.bpm));
+        new AlertDialog.Builder(this).setTitle("빠르기 (BPM 40~240)").setView(e)
+                .setPositiveButton("확인", (d, w) -> {
+                    try { song.bpm = Math.max(40, Math.min(240, Integer.parseInt(e.getText().toString()))); }
+                    catch (Exception ignored) { }
+                    bpmText.setText("BPM " + song.bpm);
+                }).setNegativeButton("취소", null).show();
+    }
+
+    private void renameDialog() {
+        EditText e = new EditText(this);
+        e.setText(song.name);
+        e.setSelectAllOnFocus(true);
+        new AlertDialog.Builder(this).setTitle("곡 이름").setView(e)
+                .setPositiveButton("확인", (d, w) -> {
+                    String n = e.getText().toString().trim();
+                    if (!n.isEmpty()) song.name = n;
+                    titleText.setText("🎵 " + song.name);
+                }).setNegativeButton("취소", null).show();
+    }
+
+    private void showHelp() {
+        new AlertDialog.Builder(this).setTitle("🎵 한글 작곡실 사용법")
+                .setMessage("• 위쪽 탭에서 멜로디 / 베이스 / 드럼 트랙을 고르세요.\n"
+                        + "• 격자 칸을 누르면 음표가 생기고, 다시 누르면 지워집니다.\n"
+                        + "• '음 길이'로 새로 찍을 음표의 길이를 정합니다.\n"
+                        + "• 왼쪽 건반을 누르면 그 음을 미리 들을 수 있어요.\n"
+                        + "• 손가락으로 끌어서 이동, 두 손가락으로 확대/축소합니다.\n"
+                        + "• 🎲 자동작곡: 코드 진행에 맞춰 곡을 자동으로 만들어 줍니다.\n"
+                        + "• ☰ 메뉴에서 저장/불러오기, WAV·MIDI 내보내기를 할 수 있어요.\n"
+                        + "• 한 칸 = 16분음표, 굵은 세로줄 = 마디 구분입니다.\n\n"
+                        + "광고·결제 없이 완전 무료이며, 인터넷 없이 동작합니다.")
+                .setPositiveButton("시작하기", null).show();
+    }
+
+    // ================= 저장 / 불러오기 =================
+
+    private File songsDir() {
+        File d = new File(getFilesDir(), "songs");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private static String safeName(String n) {
+        String s = n.replaceAll("[\\\\/:*?\"<>|\\n\\r]", "_").trim();
+        return s.isEmpty() ? "노래" : s;
+    }
+
+    private void writeSong(File f) throws Exception {
+        try (FileOutputStream o = new FileOutputStream(f)) {
+            o.write(song.toJson().toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private Song readSong(File f) throws Exception {
+        byte[] data = new byte[(int) f.length()];
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            int off = 0;
+            while (off < data.length) {
+                int r = in.read(data, off, data.length - off);
+                if (r < 0) break;
+                off += r;
+            }
+        }
+        return Song.fromJson(new JSONObject(new String(data, StandardCharsets.UTF_8)));
+    }
+
+    private void saveDialog() {
+        EditText e = new EditText(this);
+        e.setText(song.name);
+        e.setSelectAllOnFocus(true);
+        new AlertDialog.Builder(this).setTitle("저장할 이름").setView(e)
+                .setPositiveButton("저장", (d, w) -> {
+                    String n = e.getText().toString().trim();
+                    if (n.isEmpty()) n = song.name;
+                    song.name = n;
+                    titleText.setText("🎵 " + song.name);
+                    try {
+                        writeSong(new File(songsDir(), safeName(n) + ".json"));
+                        toast("저장했어요: " + n);
+                    } catch (Exception ex) {
+                        toast("저장 실패: " + ex.getMessage());
+                    }
+                }).setNegativeButton("취소", null).show();
+    }
+
+    private void loadDialog() {
+        File[] files = songsDir().listFiles((dir, name) -> name.endsWith(".json"));
+        if (files == null || files.length == 0) { toast("저장된 곡이 없어요."); return; }
+        Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        String[] names = new String[files.length];
+        for (int i = 0; i < files.length; i++) names[i] = files[i].getName().replaceAll("\\.json$", "");
+        new AlertDialog.Builder(this).setTitle("불러오기")
+                .setItems(names, (d, which) -> {
+                    File f = files[which];
+                    new AlertDialog.Builder(this).setTitle(names[which])
+                            .setItems(new String[]{"열기", "삭제"}, (d2, w2) -> {
+                                if (w2 == 0) {
+                                    try {
+                                        engine.stop();
+                                        updatePlayButton();
+                                        song = readSong(f);
+                                        refreshAll();
+                                        toast("불러왔어요: " + song.name);
+                                    } catch (Exception ex) { toast("불러오기 실패"); }
+                                } else {
+                                    confirm("'" + names[which] + "'을(를) 삭제할까요?", () -> {
+                                        if (f.delete()) toast("삭제했어요.");
+                                    });
+                                }
+                            }).show();
+                }).setNegativeButton("닫기", null).show();
+    }
+
+    private void autosave() {
+        try { writeSong(new File(getFilesDir(), "autosave.json")); } catch (Exception ignored) { }
+    }
+
+    private void loadAutosave() {
+        File f = new File(getFilesDir(), "autosave.json");
+        if (f.exists()) {
+            try { song = readSong(f); } catch (Exception ignored) { song = new Song(); }
+        }
+    }
+
+    // ================= 내보내기 =================
+
+    private void exportWav() {
+        toast("WAV 파일을 만드는 중...");
+        final Song snapshot;
+        try { snapshot = Song.fromJson(song.toJson()); } catch (Exception e) { return; }
+        new Thread(() -> {
+            byte[] data = FileExport.wav(Synth.renderSong(snapshot, 2));
+            handler.post(() -> saveToMusic(safeName(snapshot.name) + ".wav", "audio/wav", data));
+        }).start();
+    }
+
+    private void exportMidi() {
+        saveToMusic(safeName(song.name) + ".mid", "audio/midi", FileExport.midi(song));
+    }
+
+    private void saveToMusic(String fileName, String mime, byte[] data) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/한글작곡실");
+                Uri uri = getContentResolver().insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) uri = getContentResolver().insert(MediaStore.Files.getContentUri("external"), cv);
+                if (uri == null) throw new Exception("저장 위치를 만들 수 없음");
+                try (OutputStream o = getContentResolver().openOutputStream(uri)) { o.write(data); }
+                final Uri shareUri = uri;
+                new AlertDialog.Builder(this).setTitle("내보내기 완료")
+                        .setMessage("음악/한글작곡실/" + fileName + " 에 저장했어요.")
+                        .setPositiveButton("공유하기", (d, w) -> {
+                            Intent i = new Intent(Intent.ACTION_SEND);
+                            i.setType(mime);
+                            i.putExtra(Intent.EXTRA_STREAM, shareUri);
+                            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            startActivity(Intent.createChooser(i, "공유하기"));
+                        })
+                        .setNegativeButton("닫기", null).show();
+            } else {
+                File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "");
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, fileName);
+                try (FileOutputStream o = new FileOutputStream(f)) { o.write(data); }
+                new AlertDialog.Builder(this).setTitle("내보내기 완료")
+                        .setMessage(f.getAbsolutePath() + " 에 저장했어요.")
+                        .setPositiveButton("확인", null).show();
+            }
+        } catch (Exception e) {
+            toast("내보내기 실패: " + e.getMessage());
+        }
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+}
